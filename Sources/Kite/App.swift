@@ -40,15 +40,16 @@ final class Host: NSHostingView<Bar> {
     let session = Session()
     private var focus = 0
     private var item: NSStatusItem?
-    private var statusIcon = ""
-    private let menu = NSMenu()
+    let menu = NSMenu()
     private var takeover: Any?
     private var settle: Task<Void, Never>?
     private var held = CGSize.zero
     var dragging = false
     var window: Panel!
     var host: Host!
-    private var preferences: NSWindow?
+    private var pane: NSWindow?
+    private var tour: Tour?
+    private var services: [Route] = []
     private var restoreBar = false
     private var previousApp: NSRunningApplication?
     private var marker: Panel?
@@ -60,10 +61,7 @@ final class Host: NSHostingView<Bar> {
     private var stopKey: EventHotKeyRef?
     private var observers: [Any] = []
     private func makeBar() -> Bar {
-        Bar(s: session, focus: focus, toggle: { [weak self] in self?.toggle() },
-            present: { [weak self] in self?.present() },
-            // A run loop timer, unlike a main queue block, lets speech keep updating while the menu tracks.
-            more: { [weak self] in self?.perform(#selector(App.popMenu), with: nil, afterDelay: 0) })
+        Bar(s: session, focus: focus, toggle: { [weak self] in self?.toggle() }, present: { [weak self] in self?.present() })
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = Panel("Kite")
@@ -100,18 +98,15 @@ final class Host: NSHostingView<Bar> {
             anchor = NSPointFromString(saved)
             resize()
         } else { centerBar() }
-        window.orderFrontRegardless()
-        if session.shortcut && !UserDefaults.standard.bool(forKey: "met") {
-            UserDefaults.standard.set(true, forKey: "met")
-            session.flash("点我，或按 ⌥ 空格")
-        }
+        if UserDefaults.standard.bool(forKey: "welcomed") { window.orderFrontRegardless() } else { welcome() }
     }
 
-    // The anchor is the top centre of the drop with its margin, wherever the window extends from it.
-    private static let head = Bar.row + Bar.inset * 2
+    // The anchor is the top centre of the glass with its margin, wherever the window extends from it.
+    private static let head = Session.row + Bar.inset * 2
     private func pinned(_ area: CGRect) -> CGPoint {
-        CGPoint(x: min(max(area.minX + 70, anchor.x), area.maxX - 70).rounded(),
-                y: min(max(area.minY + Self.head, anchor.y), area.maxY).rounded())
+        let side = Session.dot / 2 + Bar.inset
+        return CGPoint(x: min(max(area.minX + side, anchor.x), area.maxX - side).rounded(),
+                       y: min(max(area.minY + Self.head, anchor.y), area.maxY).rounded())
     }
     private var area: CGRect? {
         let center = CGPoint(x: anchor.x, y: anchor.y - Self.head / 2)
@@ -145,7 +140,7 @@ final class Host: NSHostingView<Bar> {
         settle?.cancel()
         guard room != size else { return }
         settle = Task {
-            try? await Task.sleep(for: .milliseconds(260))
+            try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled, !dragging else { return }
             held = size
             place(size)
@@ -158,10 +153,12 @@ final class Host: NSHostingView<Bar> {
         let flipped = at.y - Self.head / 2 < area.midY
         var frame = NSRect(x: min(max(area.minX, at.x-w/2),area.maxX-w).rounded(),
                            y: min(max(area.minY, flipped ? at.y-Self.head : at.y-h),area.maxY-h),width:w,height:h)
-        let slack = max(0, (size.width - session.rowWidth) / 2)
-        let shift = min(max(-slack, at.x - frame.midX), slack)
+        // Near a screen edge the glass leans inwards. The lean follows its final size, not the window's.
+        let half = session.size.width / 2 + Bar.inset, shift = at.x - frame.midX
+        let lean = min(max(area.minX + half, at.x), area.maxX - half) - at.x
         if session.flipped != flipped { session.flipped = flipped }
         if session.shift != shift { session.shift = shift }
+        if session.lean != lean { session.lean = lean }
         if frame.intersects(avoid) {
             let candidates = [CGPoint(x:frame.minX,y:avoid.minY-h), CGPoint(x:frame.minX,y:avoid.maxY),
                               CGPoint(x:area.minX,y:frame.minY), CGPoint(x:area.maxX-w,y:frame.minY)]
@@ -180,16 +177,20 @@ final class Host: NSHostingView<Bar> {
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) {
         guard window != nil else { return }
-        if session.busy { session.stop("显示器已变化") }
+        if session.busy { session.stop("屏幕变了") }
         dragging = false
         clear(); endInk(); resize()
     }
-    func applicationWillTerminate(_ notification: Notification) { session.endSession() }
+    func applicationWillTerminate(_ notification: Notification) {
+        if pane != nil { session.settings.commit() }
+        session.endSession()
+    }
 
     @objc func toggle() {
         if window.isVisible, !session.compact { fold() } else { present() }
     }
     func summon() {
+        if let tour, tour.step == 0 { withAnimation(.spring(duration: 0.4)) { tour.step = 1 }; return }
         if window.isKeyWindow, !session.compact { if !session.composing() { fold() } } else { present() }
     }
     private func fold() {
@@ -202,13 +203,8 @@ final class Host: NSHostingView<Bar> {
         session.compact = true
         resize()
     }
-    @objc func popMenu() {
-        let frame = window.frame
-        let y = session.flipped ? frame.minY + Self.head : frame.maxY - Self.head
-        menu.popUp(positioning: nil, at: CGPoint(x: frame.midX + session.shift - session.rowWidth/2, y: y), in: nil)
-    }
     @objc func present() {
-        if let pane = preferences, pane.isVisible { pane.makeKeyAndOrderFront(nil); return }
+        if let pane { NSApp.activate(); pane.makeKeyAndOrderFront(nil); return }
         endInk()
         dragging = false
         session.compact = false
@@ -233,33 +229,69 @@ final class Host: NSHostingView<Bar> {
     @objc func general() { settings(.general) }
     @objc func recent() { settings(.history) }
     func settings(_ page: Session.Page) {
-        if let pane = preferences, pane.isVisible { NSApp.activate(); pane.makeKeyAndOrderFront(nil); return }
-        guard !session.busy else { return }
+        if let pane { NSApp.activate(); pane.makeKeyAndOrderFront(nil); return }
+        if !session.busy { open(settingsWindow(page)) }
+    }
+    func settingsWindow(_ page: Session.Page) -> NSWindow {
+        let tabs = NSTabViewController()
+        tabs.tabStyle = .toolbar
+        for page in Session.Page.allCases {
+            let view = NSHostingController(rootView: SettingsView(s: session, page: page))
+            view.title = page.rawValue
+            let tab = NSTabViewItem(viewController: view)
+            tab.image = NSImage(systemSymbolName: page.symbol, accessibilityDescription: nil)
+            tabs.addTabViewItem(tab)
+        }
+        tabs.selectedTabViewItemIndex = Session.Page.allCases.firstIndex(of: page) ?? 0
+        let pane = NSWindow(contentViewController: tabs)
+        pane.styleMask = [.titled,.closable]
+        pane.toolbarStyle = .preference
+        return pane
+    }
+    private func welcome() {
+        let tour = Tour()
+        let pane = NSWindow(contentRect: NSRect(origin: .zero, size: Welcome.size),
+                            styleMask: [.titled,.closable,.fullSizeContentView], backing: .buffered, defer: false)
+        pane.title = "Kite"
+        pane.titleVisibility = .hidden
+        pane.titlebarAppearsTransparent = true
+        pane.isMovableByWindowBackground = true
+        pane.contentView = NSHostingView(rootView: Welcome(tour: tour, p: session.settings, shortcut: session.shortcut) { [weak self, weak pane] in
+            pane?.close()
+            // The first thing to try needs no key: Return opens Finder.
+            self?.session.draft = "打开访达"
+            self?.present()
+        })
+        self.tour = tour
+        open(pane)
+        restoreBar = true
+    }
+    private func open(_ pane: NSWindow) {
         if session.live || session.connecting { session.toggleMic() }
         clear()
-        let pane = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.size),
-                            styleMask: [.titled,.closable], backing: .buffered, defer: false)
+        services = session.settings.minds
         previousApp = NSWorkspace.shared.frontmostApplication
         restoreBar = window.isVisible
-        session.hovering = false
         window.orderOut(nil)
         pane.delegate = self
-        pane.title = "Kite 设置"
         pane.isReleasedWhenClosed = false
-        pane.contentView = NSHostingView(rootView: SettingsView(s: session, page: page) { [weak pane] in pane?.close() })
         pane.center()
-        preferences = pane
+        self.pane = pane
         NSApp.activate()
         pane.makeKeyAndOrderFront(nil)
     }
-
     func windowWillClose(_ notification: Notification) {
-        guard let pane = notification.object as? NSWindow, pane === preferences else { return }
-        preferences = nil
+        guard let closing = notification.object as? NSWindow, closing === pane else { return }
+        pane = nil
+        if tour != nil { tour = nil; UserDefaults.standard.set(true, forKey: "welcomed") }
+        let failure = session.settings.commit()
+        if session.settings.minds != services { session.forgetContext() }
+        if session.phase == .failed { session.closeResult() }
         if NSApp.isActive { previousApp?.activate() }
         previousApp = nil
         if restoreBar { window.orderFrontRegardless() }
         restoreBar = false
+        if let failure { session.flash(failure) } else { session.layout() }
     }
 
     func installMenu() {
@@ -276,47 +308,44 @@ final class Host: NSHostingView<Bar> {
         item?.menu = menu
         status()
     }
-    private static let mark: NSImage = {
+    private static func mark(_ color: NSColor?) -> NSImage {
         let path = NSBezierPath(cgPath: KiteMark().path(in: CGRect(x: 1, y: 1, width: 16, height: 16)).cgPath)
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
-            NSColor.black.setFill()
+            (color ?? .black).setFill()
             path.fill()
             return true
         }
-        image.isTemplate = true
+        image.isTemplate = color == nil
         image.accessibilityDescription = "Kite"
         return image
-    }()
+    }
+    private static let quiet = mark(nil), listening = mark(NSColor(Stroke.ink))
     func status() {
         guard let button = item?.button else { return }
-        let icon = ink != nil ? "pencil.tip" : session.phase == .confirm ? "hand.raised" :
-            !session.sharing.isEmpty ? "rectangle.inset.filled.on.rectangle" : session.live ? "waveform" : "kite"
-        if icon != statusIcon {
-            button.image = icon == "kite" ? Self.mark : NSImage(systemSymbolName: icon, accessibilityDescription: "Kite")
-            statusIcon = icon
-        }
-        let tip = "Kite · " + (ink != nil ? "屏幕标注" : session.status)
+        let image = session.live ? Self.listening : Self.quiet
+        if button.image !== image { button.image = image }
+        let tip = ink != nil ? "标注" : session.status
         if button.toolTip != tip { button.toolTip = tip }
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        func add(_ title: String,_ action: Selector,_ enabled: Bool = true) {
-            let row = menu.addItem(withTitle:title,action:action,keyEquivalent:"")
-            row.target = self; row.isEnabled = enabled
+        func add(_ title: String, _ action: Selector, _ enabled: Bool = true, key: String = "", with flags: NSEvent.ModifierFlags = .command) {
+            let row = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            row.target = self; row.isEnabled = enabled; row.keyEquivalentModifierMask = flags
         }
         if ink != nil { add("结束标注", #selector(endInk)); return }
-        let ready = !session.busy && preferences?.isVisible != true
-        let shown = window.isVisible && !session.compact
-        add(shown ? "收起输入" : "唤起 Kite", #selector(toggle))
-        add(session.live ? "关闭麦克风" : session.connecting ? "取消连接" : session.settings.conversation ? "开启实时对话" : "开启语音", #selector(voice), preferences?.isVisible != true)
-        add(session.phase == .reading ? "停止朗读" : "停止任务", #selector(cancel), session.busy)
+        let free = pane == nil, ready = free && !session.busy
+        let open = window.isVisible && !session.compact
+        add(open ? "收起" : "唤起", #selector(toggle), key: session.shortcut ? " " : "", with: .option)
+        add(session.live ? "关闭麦克风" : session.connecting ? "取消连接" : "开启语音", #selector(voice), free)
+        if session.busy { add("停止", #selector(cancel)) }
         menu.addItem(.separator())
-        add("屏幕标注…", #selector(annotate), ready)
+        add("标注屏幕", #selector(annotate), ready)
         add("本次记录", #selector(recent), ready)
-        add("设置…", #selector(general), ready)
-        add("移回顶部", #selector(centerBar))
+        add("设置…", #selector(general), ready, key: ",")
         menu.addItem(.separator())
-        add("隐藏并断开", #selector(hide), preferences?.isVisible != true)
+        add("移回顶部", #selector(centerBar))
+        add("隐藏", #selector(hide), free)
         menu.addItem(withTitle: "退出 Kite", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 
@@ -336,7 +365,7 @@ final class Host: NSHostingView<Bar> {
         }, 1, &type, nil, nil)
         session.shortcut = RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey),
             EventHotKeyID(signature: 0x4B495445, id: 1), GetApplicationEventTarget(), 0, &hotkey) == noErr
-        if !session.shortcut { session.flash("快捷键被占用，请从菜单栏唤起") }
+        if !session.shortcut { session.flash("⌥ 空格已被占用") }
         if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
             guard let self, event.keyCode == 53, !self.session.composing(),
                   event.window === self.window || self.ink != nil else { return event }
@@ -385,7 +414,6 @@ final class Host: NSHostingView<Bar> {
         guard !session.busy, ink == nil, let screen = window.screen ?? NSScreen.main else { return }
         clear()
         if session.live || session.connecting { session.toggleMic() }
-        session.hovering = false
         window.orderOut(nil)
         let panel = Panel("Kite Ink", screen.visibleFrame)
         panel.hasShadow = false
@@ -419,7 +447,8 @@ final class Host: NSHostingView<Bar> {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue - 1)
-        panel.contentView = NSHostingView(rootView: Hint(guide:local,avoid:obstruction))
+        panel.contentView = NSHostingView(rootView: Hint(guide: local, avoid: obstruction,
+            origin: window.isVisible && obstruction.intersects(CGRect(origin: .zero, size: area.size)) ? CGPoint(x: obstruction.midX, y: obstruction.midY) : nil))
         panel.orderFrontRegardless()
         marker = panel
         hideMarker = Task {

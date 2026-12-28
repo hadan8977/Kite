@@ -3,6 +3,7 @@ import KiteCore
 
 enum Channel: String, CaseIterable, Codable {
     case listen = "听写", decide = "决策", speak = "朗读", talk = "实时对话"
+    var name: String { self == .decide ? "思考" : rawValue }
     var index: Int { Self.allCases.firstIndex(of: self)! }
 }
 
@@ -33,6 +34,10 @@ enum Provider: String, CaseIterable, Codable {
         case .custom: return ("",["","",""],"")
         }
     }
+    // The stored value stays fixed because saved services refer to it.
+    var name: String { self == .custom ? "自定义" : rawValue }
+    // Sends or plays audio while it is still arriving.
+    var streaming: Bool { self == .ali || self == .volc }
     func supports(_ c: Channel) -> Bool {
         c == .talk ? [.step,.gemini,.ai].contains(self) : self == .custom || !defaults.1[c.index].isEmpty
     }
@@ -65,18 +70,35 @@ struct Route: Codable, Equatable {
         model = provider.defaults.1[channel.index]
         voice = provider.defaults.2
     }
-    func sharesSpeechKey(with other: Route) -> Bool {
-        channel == .speak && provider != .custom && provider == other.provider && address == other.address
+    var ready: Bool { !key.isEmpty && (try? validate()) != nil }
+    // One key covers every route of the same provider. Doubao keeps speech and Ark apart; custom hosts never share.
+    func shares(_ other: Route) -> Bool {
+        provider != .custom && provider == other.provider && address == other.address &&
+            (provider != .volc || (channel == .decide) == (other.channel == .decide))
     }
-    var hint: String {
-        switch channel {
-        case .talk: return "语音直接发给对话模型，仅语音问答。键入指令仍可操作桌面。"
-        case .listen: return streaming ? "实时听写 · 说话时发送音频，可提前打开应用。" : "整句听写 · 说完后上传 WAV 音频，插话仍可打断。"
-        case .decide: return "发送指令和上下文。共享窗口时，请选支持图片的模型。"
-        case .speak: return streaming ? "流式朗读 · 收到第一段语音就开始播放。" : "整段朗读 · 收到完整音频后播放。"
+    var receiver: String { provider == .custom && !host.isEmpty ? " " + host : provider.name }
+    // Whose key this is.
+    var owner: String { provider != .volc ? provider.name : channel == .decide ? "火山方舟" : "豆包语音" }
+    var console: URL? {
+        let page: String
+        switch provider {
+        case .volc: page = channel == .decide ? "console.volcengine.com/ark/region:cn-beijing/apiKey" : "console.volcengine.com/speech/app"
+        case .ali: page = "bailian.console.aliyun.com/?tab=model#/api-key"
+        case .silicon: page = "cloud.siliconflow.cn/account/ak"
+        case .glm: page = "bigmodel.cn/usercenter/proj-mgmt/apikeys"
+        case .step: page = "platform.stepfun.com/interface-key"
+        case .deep: page = "platform.deepseek.com/api_keys"
+        case .mini: page = "platform.minimax.cn/console/keys"
+        case .gemini: page = "aistudio.google.com/apikey"
+        case .ai: page = "platform.openai.com/api-keys"
+        case .groq: page = "console.groq.com/keys"
+        case .claude: page = "platform.claude.com/settings/keys"
+        case .router: page = "openrouter.ai/settings/keys"
+        case .custom: return nil
         }
+        return URL(string: "https://" + page)
     }
-    var streaming: Bool { provider == .ali || provider == .volc }
+    var streaming: Bool { provider.streaming }
     var host: String {
         if provider == .volc && channel != .decide { return "openspeech.bytedance.com" }
         if provider == .ali && !address.isEmpty { return address + ".cn-beijing.maas.aliyuncs.com" }
@@ -89,7 +111,7 @@ struct Route: Codable, Equatable {
         return "\(channel.index):\(provider.rawValue):\(address)"
     }
     func validate() throws {
-        let issue = Issue.service("请检查\(channel.rawValue)服务的地址与模型")
+        let issue = Issue.service("\(channel.name)的地址或模型不对")
         if provider == .ali && !address.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) { throw issue }
         if provider == .custom {
             guard let url = URLComponents(string: address), url.scheme == "https", !host.isEmpty,
@@ -106,7 +128,7 @@ struct Route: Codable, Equatable {
         case .mini where channel == .decide: base = "https://api.minimax.cn/anthropic/v1"
         default: base = "https://" + provider.defaults.0
         }
-        guard let url = URL(string: base)?.appendingPathComponent(path) else { throw Issue.service("请检查服务地址") }
+        guard let url = URL(string: base)?.appendingPathComponent(path) else { throw Issue.service("服务地址不对") }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         switch wire {

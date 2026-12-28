@@ -114,7 +114,7 @@ public struct Proposal: Codable, Equatable {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = value.hasPrefix("\u{60}") ? value.split(separator: "\n").dropFirst().dropLast().joined(separator: "\n") : value
         guard let p = try? JSONDecoder().decode(Self.self, from: Data(body.utf8)) else {
-            throw Issue.hint("没读懂模型的操作，请重新描述")
+            throw Issue.hint("没看懂这一步，换个说法")
         }
         let t = p.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let valid: Bool
@@ -127,10 +127,10 @@ public struct Proposal: Codable, Equatable {
         }
         if p.action == .point, let mark = p.mark, mark != .point {
             guard (0...999).contains(p.x2 ?? -1), (0...999).contains(p.y2 ?? -1) else {
-                throw Issue.hint("标注位置不完整，请重试")
+                throw Issue.hint("标注位置不完整")
             }
         }
-        guard valid else { throw Issue.hint("这一步超出可执行范围，请换个说法") }
+        guard valid else { throw Issue.hint("这一步做不了，换个说法") }
         return p
     }
 }

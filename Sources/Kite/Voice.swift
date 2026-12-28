@@ -37,7 +37,7 @@ extension Gateway {
         body.append(wave(pcm))
         body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
         let (data,response) = try await session.upload(for:req,from:body)
-        try check(response, name:route.provider.rawValue + "听写")
+        try check(response, name:route.provider.name + "听写")
         struct Result: Decodable { let text: String }
         return try JSONDecoder().decode(Result.self,from:data).text
     }
@@ -53,17 +53,17 @@ extension Gateway {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject:body)
         let (data,response) = try await session.data(for:req)
-        try check(response, name:route.provider.rawValue + "朗读")
+        try check(response, name:route.provider.name + "朗读")
         guard mini else { return data }
         let json = try JSONSerialization.jsonObject(with:data) as? [String:Any]
         guard (json?["base_resp"] as? [String:Any])?["status_code"] as? Int == 0,
               let hex = (json?["data"] as? [String:Any])?["audio"] as? String, !hex.isEmpty else {
-            throw Issue.service("MiniMax 朗读失败，请检查密钥、额度与音色")
+            throw Issue.service("MiniMax 朗读没有接通")
         }
         var audio = Data(capacity:hex.utf8.count / 2)
         var bytes = hex.utf8[...]
         while bytes.count >= 2 {
-            guard let byte = UInt8(String(decoding:bytes.prefix(2),as:UTF8.self),radix:16) else { throw Issue.hint("音频格式错误") }
+            guard let byte = UInt8(String(decoding:bytes.prefix(2),as:UTF8.self),radix:16) else { throw Issue.hint("音频格式不对") }
             audio.append(byte); bytes.removeFirst(2)
         }
         return audio
@@ -74,14 +74,14 @@ extension Gateway {
         var url = URLComponents()
         url.scheme = "wss"; url.host = route.host; url.path = "/api-ws/v1/realtime"
         url.queryItems = [URLQueryItem(name:"model",value:route.model)]
-        guard let endpoint = url.url else { throw Issue.service("请检查百炼工作空间") }
+        guard let endpoint = url.url else { throw Issue.service("百炼工作空间不对") }
         var req = URLRequest(url:endpoint)
         req.setValue("Bearer " + route.key, forHTTPHeaderField:"Authorization")
         if input != nil { req.setValue("realtime=v1", forHTTPHeaderField:"OpenAI-Beta") }
         let socket = session.webSocketTask(with:req)
         socket.resume()
         defer { socket.cancel(with:.goingAway, reason:nil) }
-        let issue = Issue.service("百炼\(route.channel.rawValue)失败，请检查密钥、模型和工作空间")
+        let issue = Issue.service("百炼\(route.channel.rawValue)没有接通")
         func send(_ type: String, _ fields: [String:Any] = [:]) async throws {
             var row = fields
             row["type"] = type; row["event_id"] = UUID().uuidString

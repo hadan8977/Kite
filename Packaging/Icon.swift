@@ -23,8 +23,8 @@ import SwiftUI
                 let span: CGFloat = 606
                 context.translateBy(x: 512 - span/2, y: 512 - span/2)
                 context.scaleBy(x: span/100, y: span/100)
-                context.addPath(size <= 32 ? KiteMark.small : KiteMark.outline)
-                context.setFillColor(CGColor(gray: 0.043, alpha: 1))
+                context.addPath(KiteMark.logo)
+                context.setFillColor(NSColor(KiteMark.blue).cgColor)
                 context.fillPath()
                 context.flush()
                 let name = "icon_\(size)x\(size)" + (density == 2 ? "@2x" : "") + ".png"

@@ -9,7 +9,7 @@ extension Gateway {
                          deliver: @escaping @MainActor (Chunk) throws -> Void) async throws {
         try route.validate()
         let gemini = route.provider == .gemini, step = route.provider == .step
-        let issue = Issue.service("\(route.provider.rawValue) 实时对话失败，请检查密钥、模型和音色")
+        let issue = Issue.service("\(route.provider.name)没有接通")
         var url = URLComponents()
         url.scheme = "wss"; url.host = route.host
         url.path = gemini ? "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent" : "/v1/realtime"

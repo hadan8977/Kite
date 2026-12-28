@@ -30,7 +30,7 @@ public enum Speech {
     }
 
     public static func decode(_ frame: Data, gunzip: (Data) throws -> Data) throws -> Transcript {
-        let bad = Issue.hint("语音服务返回了无效数据")
+        let bad = Issue.hint("语音结果读取失败")
         guard frame.count >= 8, frame[0] >> 4 == 1 else { throw bad }
         var offset = Int(frame[0] & 15) * 4
         func number() throws -> UInt32 {
@@ -38,7 +38,7 @@ public enum Speech {
             defer { offset += 4 }
             return frame.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
         }
-        if frame[1] >> 4 == 15 { throw Issue.hint("语音识别失败（\(try number())），请检查语音服务") }
+        if frame[1] >> 4 == 15 { throw Issue.hint("听写返回 \(try number())") }
         guard offset >= 4, frame[1] >> 4 == 9 else { throw bad }
         if frame[1] & 1 == 1 { _ = try number() }
         if frame[1] & 4 == 4 { _ = try number() }
@@ -47,7 +47,7 @@ public enum Speech {
         var bytes = frame.subdata(in: offset..<(offset + size))
         if frame[2] & 15 == 1 { bytes = try gunzip(bytes) }
         let json = bytes.isEmpty ? [:] : try JSONSerialization.jsonObject(with: bytes) as? [String: Any] ?? [:]
-        if let code = json["code"] as? Int, code != 0 { throw Issue.hint("语音服务错误 \(code)") }
+        if let code = json["code"] as? Int, code != 0 { throw Issue.hint("语音服务返回 \(code)") }
         let data = (json["payload_msg"] as? [String: Any] ?? json)["result"]
         let result = data as? [String: Any] ?? (data as? [[String: Any]])?.first
         let sentences = result?["utterances"] as? [[String: Any]] ?? []
@@ -61,7 +61,7 @@ public enum Speech {
         let row = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any]
         let code = row?["code"] as? Int ?? -1
         if code == 20000000 { return .end }
-        guard code == 0 else { throw Issue.hint("朗读失败（\(code)）") }
+        guard code == 0 else { throw Issue.hint("朗读返回 \(code)") }
         if let raw = row?["data"] as? String, let audio = Data(base64Encoded: raw), !audio.isEmpty { return .audio(audio) }
         return .skip
     }

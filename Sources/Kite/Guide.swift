@@ -17,7 +17,8 @@ struct Guide {
             to = CGPoint(x: shot.bounds.minX + shot.bounds.width * Double(x)/1000,
                          y: shot.bounds.minY + shot.bounds.height * Double(y)/1000)
         }
-        text = String((action.text ?? "").prefix(24))
+        // A click is already named in the confirmation, so only guidance carries words.
+        if action.action == .point { text = String((action.text ?? "").prefix(24)) }
     }
     init(click point: CGPoint) { from = point; to = point; style = .point; click = true }
     init(_ a: CGPoint, _ b: CGPoint, _ mark: Mark, _ label: String) {
@@ -28,7 +29,7 @@ struct Guide {
 }
 
 struct Stroke: Shape {
-    // The pen's vermilion. Everything else in the interface stays neutral.
+    // Kite's own hand: its pen, its pointer and an open microphone. Everything else stays neutral.
     static let ink = Color(red: 0.945, green: 0.286, blue: 0.11)
     static let halo = Color.white.opacity(0.85)
     let start, end: CGPoint
@@ -73,6 +74,7 @@ struct Stroke: Shape {
 struct Hint: View {
     var guide: Guide
     var avoid = CGRect.null
+    var origin: CGPoint?
     @State private var landed = false
     @Environment(\.accessibilityReduceMotion) var reduced
     private func anchor(_ size: CGSize) -> CGPoint {
@@ -96,21 +98,22 @@ struct Hint: View {
                     .position(p)
             } else {
                 if guide.style == .point {
-                    let flip = p.x + 33 > geo.size.width
-                    let up = p.y + 33 > geo.size.height
+                    let flip: CGFloat = p.x + 30 > geo.size.width ? -1 : 1, up: CGFloat = p.y + 30 > geo.size.height ? -1 : 1
                     let pointer = Path { path in
-                        path.move(to: CGPoint(x: 4.5, y: 4.5))
-                        path.addLine(to: CGPoint(x: 25, y: 13))
-                        path.addLine(to: CGPoint(x: 16, y: 16))
-                        path.addLine(to: CGPoint(x: 13, y: 25))
+                        path.move(to: CGPoint(x: 4, y: 4))
+                        path.addLine(to: CGPoint(x: 23, y: 11.5))
+                        path.addQuadCurve(to: CGPoint(x: 11.5, y: 23), control: CGPoint(x: 13.5, y: 13.5))
                         path.closeSubpath()
                     }
-                    pointer.stroke(.white, style: StrokeStyle(lineWidth: 3.5, lineJoin: .round))
-                        .overlay { pointer.fill(.black) }.frame(width: 30,height:30)
-                        .scaleEffect(x: flip ? -1 : 1, y: up ? -1 : 1)
-                        .shadow(color: .black.opacity(0.24), radius: 2, y: 1)
-                        .position(x:p.x+(flip ? -10.5 : 10.5), y:p.y+(up ? -10.5 : 10.5))
-                        .offset(x: landed || reduced ? 0 : 18, y: landed || reduced ? 0 : 14)
+                    let start = origin ?? CGPoint(x: p.x + 24, y: p.y + 20)
+                    pointer.stroke(.white, style: StrokeStyle(lineWidth: 5, lineJoin: .round))
+                        .overlay { pointer.stroke(Stroke.ink, style: StrokeStyle(lineWidth: 1.6, lineJoin: .round)) }
+                        .overlay { pointer.fill(Stroke.ink) }
+                        .frame(width: 28, height: 28)
+                        .scaleEffect(x: flip, y: up)
+                        .shadow(color: .black.opacity(0.22), radius: 3, y: 1.5)
+                        .position(landed || reduced ? CGPoint(x: p.x + 10 * flip, y: p.y + 10 * up) : start)
+                        .opacity(landed || reduced ? 1 : 0)
                 } else {
                     let line = Stroke(start: p, end: guide.to, mark: guide.style, pad: guide.style == .arrow ? 0 : 5)
                         .trim(from: 0, to: landed || reduced ? 1 : 0)
@@ -118,14 +121,17 @@ struct Hint: View {
                     line.stroke(Stroke.ink, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
                 }
                 if !guide.text.isEmpty {
-                    Text(guide.text).font(.system(size: 13, weight: .medium))
+                    Text(guide.text).font(.label)
                         .lineLimit(2).multilineTextAlignment(.center).frame(maxWidth: 164).fixedSize(horizontal: true, vertical: true)
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .modifier(Chrome(radius: 16)).position(anchor(geo.size))
+                        .opacity(landed || reduced ? 1 : 0)
                 }
             }
         }.onAppear {
-            withAnimation(reduced ? nil : .easeOut(duration: guide.click ? 0.24 : guide.style == .point ? 0.16 : 0.32)) { landed = true }
+            // The pointer flies out of the glass and settles on its target.
+            let flight: Animation = guide.style == .point && !guide.click ? .spring(duration: 0.46, bounce: 0.12) : .easeOut(duration: guide.click ? 0.24 : 0.36)
+            withAnimation(reduced ? nil : flight) { landed = true }
         }
     }
 }
@@ -135,7 +141,8 @@ struct Ink: View {
     @State var tool: Mark = .ring
     @State var marks: [Guide] = []
     @State var stroke: Guide?
-    @State var toolsAtTop = true
+    @State private var toolsAtTop = true
+    @State private var height: CGFloat = 0
     // Each button shows the stroke it draws.
     let brushes: [(Mark,CGPoint,CGPoint,String)] = [
         (.ring, CGPoint(x: 2, y: 3), CGPoint(x: 16, y: 15), "圈选"),
@@ -152,8 +159,12 @@ struct Ink: View {
                 }
             }
             .background(Color.black.opacity(0.01)).contentShape(Rectangle())
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .gesture(DragGesture(minimumDistance: 2).onChanged {
                 stroke = Guide($0.startLocation, $0.location, tool, "")
+                // The tools step out of the way of the pen.
+                let edge = toolsAtTop ? $0.location.y : height - $0.location.y
+                if edge < 74 { withAnimation(.spring(duration: 0.3)) { toolsAtTop.toggle() } }
             }.onEnded { _ in
                 if let stroke { marks.append(stroke) }
                 stroke = nil
@@ -173,9 +184,7 @@ struct Ink: View {
                 Divider().frame(height: 16).padding(.horizontal, 4)
                 Button { _ = marks.popLast() } label: { Image(systemName: "arrow.uturn.backward") }
                     .disabled(marks.isEmpty).help("撤销").accessibilityLabel("撤销").keyboardShortcut("z")
-                Button { toolsAtTop.toggle() } label: { Image(systemName: toolsAtTop ? "chevron.down" : "chevron.up") }
-                    .help("切换工具栏位置").accessibilityLabel("切换工具栏位置")
-                Button(action: done) { Image(systemName: "xmark") }.help("退出标注 · Esc").accessibilityLabel("退出标注")
+                Button(action: done) { Image(systemName: "xmark") }.help("结束 Esc").accessibilityLabel("结束标注")
             }
             .buttonStyle(TapStyle()).padding(7).modifier(Chrome(radius:22)).padding(14)
         }

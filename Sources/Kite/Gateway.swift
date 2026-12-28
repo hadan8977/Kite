@@ -20,7 +20,7 @@ enum Gateway {
 
     private static func gunzip(_ bytes: Data) throws -> Data {
         var z = z_stream()
-        let bad = Issue.hint("无法读取语音结果")
+        let bad = Issue.hint("语音结果读取失败")
         guard inflateInit2_(&z, 31, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw bad }
         defer { inflateEnd(&z) }
         var output = Data(count: 1 << 20)
@@ -50,7 +50,7 @@ enum Gateway {
         socket.resume()
         defer { socket.cancel(with: .goingAway, reason: nil) }
         func receive() async throws -> Speech.Transcript {
-            guard case .data(let frame) = try await socket.receive() else { throw Issue.hint("无效语音帧") }
+            guard case .data(let frame) = try await socket.receive() else { throw Issue.hint("语音结果读取失败") }
             return try Speech.decode(frame, gunzip: gunzip)
         }
         return try await withTaskCancellationHandler {
@@ -87,7 +87,8 @@ enum Gateway {
     static func check(_ response: URLResponse, name: String) throws {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(code) else {
-            throw Issue.service("\(name)请求失败（\(code)），请检查密钥、模型和额度")
+            let reason = [401: "的密钥不对", 402: "的额度不够", 403: "的密钥没有权限", 404: "没有这个模型", 429: "的请求超限了"]
+            throw Issue.service(name + (reason[code] ?? "返回 \(code)"))
         }
     }
 
@@ -117,7 +118,7 @@ enum Gateway {
             case .skip: continue
             }
         }
-        throw Issue.hint("朗读中断")
+        throw Issue.hint("朗读中断了")
     }
 
     static func decide(_ prompt: String, image: Data?, route: Route) async throws -> Proposal {
@@ -175,7 +176,7 @@ enum Gateway {
             body["max_tokens"] = 1200
             body["system"] = rules
         case .generate:
-            guard !route.model.contains("/") else { throw Issue.service("请只填写 Gemini 模型名") }
+            guard !route.model.contains("/") else { throw Issue.service("Gemini 模型名不对") }
             path = "models/\(route.model):generateContent"
             var parts: [JSON] = [["text":prompt]]
             if let jpeg { parts.append(["inlineData":["mimeType":"image/jpeg","data":jpeg]]) }
@@ -184,8 +185,8 @@ enum Gateway {
         var request = try route.request(path)
         request.httpBody = try JSONSerialization.data(withJSONObject:body)
         let (data,response) = try await session.data(for:request)
-        try check(response,name:route.provider.rawValue)
-        guard let row = try JSONSerialization.jsonObject(with:data) as? JSON else { throw Issue.service("请检查决策接口格式") }
+        try check(response,name:route.provider.name)
+        guard let row = try JSONSerialization.jsonObject(with:data) as? JSON else { throw Issue.service("思考服务的返回格式不对") }
         return try decodeDecision(route.wire,row)
     }
 

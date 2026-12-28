@@ -30,10 +30,10 @@ struct Snapshot {
 
 enum Desktop {
     static let stamp: Int64 = 0x4B495445
-    static let stale = Issue.hint("窗口已变化，已停止操作")
+    static let stale = Issue.hint("窗口变了，已停下")
     @MainActor static func launch(_ bundleID: String) async throws {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-            throw Issue.hint("未找到这个应用")
+            throw Issue.hint("找不到这个应用")
         }
         try Task.checkCancellation()
         let config = NSWorkspace.OpenConfiguration()
@@ -49,7 +49,7 @@ enum Desktop {
                frontWindow(app.processIdentifier) != nil { return }
             try await Task.sleep(for: .milliseconds(40))
         } while ContinuousClock.now < deadline
-        throw Issue.hint("目标应用还没有可用窗口")
+        throw Issue.hint("窗口还没打开")
     }
 
     private static func frontInfo(_ pid: pid_t) -> [String:Any]? {
@@ -82,12 +82,12 @@ enum Desktop {
     }
 
     static func capture(pid: pid_t, encode: Bool = true) async throws -> Snapshot {
-        guard CGPreflightScreenCaptureAccess() else { throw Issue.setup("允许录屏后才能查看窗口") }
-        guard let id = frontWindow(pid) else { throw Issue.hint("请先切到要操作的窗口") }
+        guard CGPreflightScreenCaptureAccess() else { throw Issue.setup("录屏未允许") }
+        guard let id = frontWindow(pid) else { throw Issue.hint("先切到目标窗口") }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         guard let w = content.windows.first(where: {
             $0.windowID == id && $0.owningApplication?.processID == pid && $0.frame.width >= 120 && $0.frame.height >= 70
-        }) else { throw Issue.hint("请先切到要操作的窗口") }
+        }) else { throw Issue.hint("先切到目标窗口") }
         let config = SCStreamConfiguration()
         let factor = min(1.5, 1440 / max(w.frame.width, w.frame.height))
         config.width = Int(w.frame.width * factor)
@@ -99,7 +99,7 @@ enum Desktop {
         try Task.checkCancellation()
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         guard let jpeg = encode ? NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.72]) : Data() else {
-            throw Issue.hint("无法读取窗口画面")
+            throw Issue.hint("读不到窗口画面")
         }
         let field = focus(pid)
         return Snapshot(id: w.windowID, pid: pid, app: w.owningApplication?.applicationName ?? "",
@@ -121,13 +121,13 @@ enum Desktop {
         "down":125, "up":126, "left":123, "right":124, "find":3, "search":3, "selectAll":0, "copy":8]
     static func send(_ event: CGEvent?) throws {
         try Task.checkCancellation()
-        guard let event else { throw Issue.hint("无法发送操作") }
+        guard let event else { throw Issue.hint("操作没有发出") }
         event.setIntegerValueField(.eventSourceUserData, value: stamp)
         event.post(tap: .cghidEventTap)
     }
 
     @MainActor static func apply(_ action: Proposal, to original: Snapshot) async throws {
-        guard AXIsProcessTrusted() else { throw Issue.setup("需要辅助功能权限") }
+        guard AXIsProcessTrusted() else { throw Issue.setup("辅助功能未允许") }
         let clicking = action.action == .click || action.action == .double
         let fresh = clicking ? try await capture(pid: original.pid, encode: false) : nil
         try Task.checkCancellation()
@@ -138,7 +138,7 @@ enum Desktop {
         var field: AXUIElement?
         if action.action == .type || action.action == .key {
             field = focus(original.pid)
-            guard !secure(field), !original.isSecure else { throw Issue.hint("不能操作密码框") }
+            guard !secure(field), !original.isSecure else { throw Issue.hint("不操作密码框") }
             guard let before = original.focus, let field, CFEqual(before, field) else { throw stale }
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == original.pid,
                   frontWindow(original.pid) == original.id else { throw stale }
@@ -174,7 +174,7 @@ enum Desktop {
             guard let field else { throw stale }
             try Task.checkCancellation()
             guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
-                throw Issue.hint("当前窗口不支持直接输入")
+                throw Issue.hint("这里不能直接输入")
             }
         default: throw stale
         }

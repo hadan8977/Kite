@@ -18,7 +18,7 @@ private final class Frames {
     init(_ source: AVAudioFormat, to target: AVAudioFormat, lost: @escaping @MainActor () -> Void, deliver: @escaping @MainActor (MicUpdate, Double) -> Void) throws {
         guard source.sampleRate > 0, source.channelCount > 0,
               let converter = AVAudioConverter(from: source, to: target) else {
-            throw Issue.hint("没有可用的麦克风")
+            throw Issue.hint("没有找到麦克风")
         }
         self.converter = converter
         format = target
@@ -141,7 +141,7 @@ private final class Frames {
     func enqueue(_ pcm: Data, file: Bool) throws {
         if file {
             clip = try AVAudioPlayer(data: pcm)
-            guard clip?.play() == true else { throw Issue.service("无法播放，请检查朗读服务的音频格式") }
+            guard clip?.play() == true else { throw Issue.service("朗读的音频格式不对") }
             return
         }
         if !engine.isRunning { try engine.start() }

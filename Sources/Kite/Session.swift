@@ -8,17 +8,24 @@ import os
 
 @MainActor final class Session: ObservableObject {
     enum Phase { case idle, hearing, thinking, acting, confirm, reading, failed }
-    enum Page: String, CaseIterable { case general = "交互", service = "服务", access = "权限", history = "本次记录" }
+    enum Page: String, CaseIterable {
+        case general = "通用", service = "服务", history = "记录"
+        var symbol: String { self == .general ? "switch.2" : self == .service ? "waveform" : "clock" }
+    }
+    // What a failure offers next.
+    enum Remedy: Equatable {
+        case open(Page), retry, edit
+        var title: String { self == .retry ? "重试" : self == .edit ? "修改" : "设置" }
+    }
     struct Entry: Identifiable {
         let id = UUID(), time = Date()
         let request: String, result: String, steps: [String]
     }
     @Published var history: [Entry] = []
     @Published var connecting = false
-    @Published var expanded = false
     @Published var notice = ""
     @Published var details = ""
-    @Published var recovery: Page?
+    @Published var recovery: Remedy?
     @Published var sharing = ""
     @Published var shortcut = true
     @Published var stopShortcut = "Esc"
@@ -33,9 +40,9 @@ import os
     @Published var live = false
     // Compact hides only the text field; confirmations and replies show regardless.
     @Published var compact = true
-    @Published var hovering = false
     @Published var flipped = false
     @Published var shift: CGFloat = 0
+    @Published var lean: CGFloat = 0
     @Published var caption = ""
     @Published var transcript = ""
     let meter = Meter()
@@ -119,7 +126,7 @@ import os
             phase = .idle
             if !draft.isEmpty { compact = false }
         }
-        caption = ""; recovery = nil; expanded = false; spokenRequest = ""
+        caption = ""; recovery = nil; spokenRequest = ""
         clearMarker()
         layout()
     }
@@ -129,7 +136,6 @@ import os
         steps = []
         dismissNotice?.cancel()
         details = ""; notice = ""; sharing = ""; recovery = nil; spokenRequest = ""
-        expanded = false
         turn += 1
         work?.cancel()
         work = nil
@@ -161,9 +167,10 @@ import os
             guard let self, self.live else { return }
             if self.phase == .hearing && self.draft.isEmpty && !self.composing() { self.draft = self.transcript }
             self.toggleMic()
-            if self.busy { self.flash("麦克风已断开") }
+            if self.busy { self.flash("麦克风断开了") }
             else {
-                self.caption = "音频设备已变化，请重新开启麦克风"
+                self.caption = "麦克风断开了"
+                self.recovery = .edit
                 self.phase = .failed
                 self.layout()
             }
@@ -177,7 +184,7 @@ import os
         sound.shutdown()
         level = 0
         clearHistory()
-        compact = true; hovering = false
+        compact = true
         layout()
     }
 
@@ -201,14 +208,14 @@ import os
             guard !settings.microphone.key.isEmpty else {
                 connecting = false
                 layout()
-                if busy { flash("请先设置语音密钥") }
-                else { servicePage = settings.microphone.channel; openSettings(.service) }
+                if busy { flash("还没有语音服务") }
+                else { openSettings(.service) }
                 return
             }
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
             guard micID == token else { return }
             do {
-                guard allowed else { throw Issue.setup("需要麦克风权限") }
+                guard allowed else { throw Issue.setup("麦克风未允许") }
                 let realtime = settings.conversation && settings.microphone.provider != .gemini
                 try sound.mic(rate: realtime ? 24000 : 16000) { [weak self] event, rms in
                     guard let self, self.micID == token, self.live else { return }
@@ -228,20 +235,30 @@ import os
     }
 
     func recover() {
-        if let recovery { openSettings(recovery); return }
-        if !restore.isEmpty && draft.isEmpty { draft = restore }
+        if case .open(let page) = recovery { openSettings(page); return }
+        if recovery == .retry, !composing() {
+            let typed = draft == restore ? "" : draft
+            draft = restore
+            submit()
+            draft = typed
+            return
+        }
+        if draft.isEmpty { draft = restore }
         closeResult()
     }
     private func fail(_ error: Error, _ id: Int) {
         guard turn == id else { return }
-        let message = (error as? Issue)?.errorDescription ?? (error is URLError ? "连接中断，请检查网络" : "操作中断，请检查连接或权限")
+        let message = (error as? Issue)?.errorDescription ?? (error is URLError ? "网络断开了" : "操作中断了")
+        // Only a request that has done nothing yet is safe to send again.
+        var remedy = error is URLError && !submitted.isEmpty && steps.isEmpty ? Remedy.retry : .edit
+        if case .setup = error as? Issue { remedy = .open(.general) }
+        if case .service = error as? Issue { remedy = .open(.service) }
         restore = submitted.isEmpty ? transcript : submitted
         record(message)
         if draft.isEmpty && !composing() { draft = restore }
         if phase == .hearing && live { toggleMic() }
         reset()
-        if case .setup = error as? Issue { recovery = .access }
-        if case .service = error as? Issue { recovery = .service }
+        recovery = remedy
         phase = .failed
         caption = message
         layout()
@@ -297,7 +314,7 @@ import os
                     if Command.clean(phrase).isEmpty && !interrupted.isEmpty {
                         finish("")
                         if draft.isEmpty && !composing() { draft = interrupted; compact = false }
-                        flash("没听清，已暂停")
+                        flash("没听清")
                         return
                     }
                     try await perform(phrase, id, opened: early)
@@ -424,7 +441,7 @@ import os
             guard id == turn else { return }
             sound.silence()
             phase = .idle
-            caption = text + "\n" + ((error as? Issue)?.errorDescription ?? "朗读中断，请检查朗读服务")
+            caption = text + "\n" + ((error as? Issue)?.errorDescription ?? "朗读中断了")
             layout()
         }
     }
@@ -450,7 +467,7 @@ import os
         await settings.loadingKeys?.value
         try Task.checkCancellation()
         servicePage = .decide
-        guard !settings.brain.key.isEmpty else { throw Issue.service("请先设置决策服务的密钥") }
+        guard !settings.brain.key.isEmpty else { throw Issue.service("还没有接入服务") }
         var trace = opened == nil ? "" : "已打开第一句指定的应用。"
         let context = unfinished.isEmpty ? previous : "刚刚中断，仅供理解改口，不要自动重做：" + unfinished
         var last: Proposal?
@@ -466,12 +483,12 @@ import os
             let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
             var shot: Snapshot?
             if settings.vision {
-                guard let pid, pid != getpid() else { throw Issue.hint("请先切到目标窗口") }
+                guard let pid, pid != getpid() else { throw Issue.hint("先切到目标窗口") }
                 shot = try await Desktop.capture(pid: pid)
                 try Task.checkCancellation()
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                       Desktop.frontWindow(pid) == shot?.id else { throw Desktop.stale }
-                guard shot?.isSecure != true else { throw Issue.hint("已暂停共享，请先离开密码框") }
+                guard shot?.isSecure != true else { throw Issue.hint("密码框不共享") }
                 measure("captured")
             }
             sharing = shot?.app ?? ""
@@ -481,9 +498,9 @@ import os
             let action = try await Gateway.decide(prompt, image: shot?.jpeg, route: settings.brain)
             try Task.checkCancellation()
             measure("decision")
-            guard last != action || action.action == .scroll else { throw Issue.hint("画面没有进展，请手动接管") }
+            guard last != action || action.action == .scroll else { throw Issue.hint("画面没有变化，已停下") }
             last = action
-            guard !settings.guideOnly || [.point,.answer].contains(action.action) else { throw Issue.hint("仅指引已开启，未执行操作") }
+            guard !settings.guideOnly || [.point,.answer].contains(action.action) else { throw Issue.hint("只指引，没有操作") }
             phase = .acting
             layout()
             let text = action.text ?? ""
@@ -498,20 +515,21 @@ import os
                 try await Desktop.launch(target)
                 opening = target
             default:
-                guard let shot else { throw Issue.setup("请先开启前台窗口共享") }
+                guard let shot else { throw Issue.setup("还没有共享窗口") }
                 guard Desktop.frontWindow(shot.pid) == shot.id,
                       NSWorkspace.shared.frontmostApplication?.processIdentifier == shot.pid else { throw Desktop.stale }
                 if [.click, .double, .point].contains(action.action), let guide = Guide(action, shot) {
                     showMarker(guide)
                     if action.action == .point {
-                        if !settings.readAloud && !text.isEmpty && text.count <= 24 {
-                            record(text, completed: true)
+                        // The mark on screen is the answer. Its label repeats the words only when they fit.
+                        if text.isEmpty || !settings.readAloud && text.count <= 24 {
+                            record(text.isEmpty ? "已标出位置" : text, completed: true)
                             finish("")
-                        } else { try await reply(text.isEmpty ? "已标出位置" : text, id: id) }
+                        } else { try await reply(text, id: id) }
                         return
                     }
                 }
-                guard AXIsProcessTrusted() else { throw Issue.setup("允许辅助功能后才能操作") }
+                guard AXIsProcessTrusted() else { throw Issue.setup("辅助功能未允许") }
                 if action.needsConsent { try await confirm(action, app: shot.app) }
                 try Task.checkCancellation()
                 if action.action == .key && !releaseKeyboard() { throw Desktop.stale }
@@ -526,6 +544,6 @@ import os
             trace += "\n" + String(decoding: try JSONEncoder().encode(action), as: UTF8.self)
             if step < 7 && opening == nil { try await Task.sleep(for: .milliseconds(100)) }
         }
-        throw Issue.hint("已走完八步，请确认下一步")
+        throw Issue.hint("走完八步了，要继续吗")
     }
 }
