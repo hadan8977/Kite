@@ -7,7 +7,7 @@ public enum Issue: LocalizedError {
     }
 }
 
-// 20 ms frames, 16 or 24 kHz mono PCM. Retain 160 ms before the two triggering frames.
+// 20 ms frames, 16 or 24 kHz mono PCM. Retain up to 160 ms before speech.
 public struct VoiceGate {
     public enum Event { case begin(Data), more(Data), end(Data) }
     private var tail = Data()
@@ -23,7 +23,7 @@ public struct VoiceGate {
         paused = untilQuiet ? -1 : 75
     }
 
-    public mutating func push(_ frame: Data, rms: Double, shortCommand: Bool = false) -> Event? {
+    public mutating func push(_ frame: Data, rms: Double, shortCommand: Bool = false, interrupting: Bool = false) -> Event? {
         let loud = rms > max(0.008, noise * (length == 0 ? 3.4 : 2.2))
         if paused != 0 {
             quiet = loud ? 0 : quiet + 1
@@ -33,13 +33,14 @@ public struct VoiceGate {
         }
         if length == 0 {
             if !loud { noise = min(0.018, noise * 0.94 + rms * 0.06) }
+            let onset = interrupting ? 5 : 2
             tail.append(frame)
-            if tail.count > frame.count * 10 { tail.removeFirst(frame.count) }
+            if tail.count > frame.count * (8 + onset) { tail.removeFirst(tail.count - frame.count * (8 + onset)) }
             hot = loud ? hot + 1 : 0
-            guard hot >= 2 else { return nil }
+            guard hot >= onset else { return nil }
             let start = Data(tail)
             tail = Data()
-            length = 2
+            length = hot
             return .begin(start)
         }
         quiet = loud ? 0 : quiet + 1

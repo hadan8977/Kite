@@ -19,6 +19,12 @@ import KiteCore
 
         for bytes in [640,960] {
             let pcm = Data(count: bytes)
+            var active = VoiceGate()
+            for _ in 0..<4 { check(active.push(pcm, rms: 0.07, interrupting: true) == nil) }
+            for _ in 0..<8 { check(active.push(pcm, rms: 0, interrupting: true) == nil) }
+            for _ in 0..<4 { check(active.push(pcm, rms: 0.07, interrupting: true) == nil) }
+            guard case .begin(let voice) = active.push(pcm, rms: 0.07, interrupting: true) else { fatalError("Interruption missed") }
+            check(voice.count == 13 * bytes)
             var interrupted = VoiceGate()
             for _ in 0..<20 { _ = interrupted.push(pcm,rms:0.07) }
             interrupted.cut()

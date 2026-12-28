@@ -56,18 +56,19 @@ private final class Frames {
     // The tap owns framing. Only segment boundaries and meter readings cross to the UI.
     private var output: Gateway.Samples.Continuation?
     private var observed = 0
-    private let control = OSAllocatedUnfairLock(initialState: (revision: 0, short: false))
+    private let control = OSAllocatedUnfairLock(initialState: (revision: 0, short: false, interrupting: false))
+    func protectTurn(_ value: Bool) { control.withLock { $0.interrupting = value } }
     func cut() { control.withLock { $0.revision &+= 1; $0.short = false } }
     func shortCommand(_ value: Bool) { control.withLock { $0.short = value } }
     private func push(_ frame: Data, rms: Double) {
-        let (token, short) = control.withLock { $0 }
+        let (token, short, interrupting) = control.withLock { $0 }
         if observed != token {
             gate.cut()
             output?.finish()
             output = nil
             observed = token
         }
-        let event = gate.push(frame, rms: rms, shortCommand: short)
+        let event = gate.push(frame, rms: rms, shortCommand: short, interrupting: interrupting)
         ticks += 1
         let update: MicUpdate
         switch event {
@@ -101,6 +102,7 @@ private final class Frames {
     private var tapped: Bool { frames != nil }
     func cut() { frames?.cut() }
     func shortCommand(_ value: Bool) { frames?.shortCommand(value) }
+    func protectTurn(_ value: Bool) { frames?.protectTurn(value) }
     var inputLost: () -> Void = {}
     private var deviceObserver: NSObjectProtocol?
     private var route = 0

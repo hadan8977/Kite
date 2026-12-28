@@ -128,7 +128,6 @@ enum Desktop {
 
     @MainActor static func apply(_ action: Proposal, to original: Snapshot) async throws {
         guard AXIsProcessTrusted() else { throw Issue.setup("需要辅助功能权限") }
-        NSApp.keyWindow?.resignKey()
         let clicking = action.action == .click || action.action == .double
         let fresh = clicking ? try await capture(pid: original.pid, encode: false) : nil
         try Task.checkCancellation()

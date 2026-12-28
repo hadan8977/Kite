@@ -23,6 +23,11 @@ final class Panel: NSPanel {
     }
 }
 
+// Controls answer the first click without taking the keyboard from the app underneath.
+final class Host: NSHostingView<Bar> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 @main @MainActor final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     static func main() {
         let app = NSApplication.shared
@@ -36,8 +41,13 @@ final class Panel: NSPanel {
     private var focus = 0
     private var item: NSStatusItem?
     private var statusIcon = ""
+    private let menu = NSMenu()
+    private var takeover: Any?
+    private var settle: Task<Void, Never>?
+    private var held = CGSize.zero
+    var dragging = false
     var window: Panel!
-    var host: NSHostingView<Bar>!
+    var host: Host!
     private var preferences: NSWindow?
     private var restoreBar = false
     private var previousApp: NSRunningApplication?
@@ -47,14 +57,19 @@ final class Panel: NSPanel {
     private var avoid = CGRect.null
     private var hideMarker: Task<Void, Never>?
     private var hotkey: EventHotKeyRef?
+    private var stopKey: EventHotKeyRef?
     private var observers: [Any] = []
     private func makeBar() -> Bar {
-        Bar(s: session, focus: focus) { [weak self] in self?.hide() }
+        Bar(s: session, focus: focus, toggle: { [weak self] in self?.toggle() },
+            present: { [weak self] in self?.present() },
+            // A run loop timer, unlike a main queue block, lets speech keep updating while the menu tracks.
+            more: { [weak self] in self?.perform(#selector(App.popMenu), with: nil, afterDelay: 0) })
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = Panel("Kite")
         window.hasShadow = false
-        host = NSHostingView(rootView: makeBar())
+        window.becomesKeyOnlyIfNeeded = true
+        host = Host(rootView: makeBar())
         host.sizingOptions = []
         window.contentView = host
         session.layout = { [weak self] in self?.resize() }
@@ -64,6 +79,11 @@ final class Panel: NSPanel {
         session.openSettings = { [weak self] in self?.settings($0) }
         session.showMarker = { [weak self] in self?.point($0) }
         session.clearMarker = { [weak self] in self?.clear() }
+        session.releaseKeyboard = { [weak self] in
+            guard let self else { return false }
+            if self.window.isKeyWindow { self.yieldKey() }
+            return !self.window.isKeyWindow
+        }
         session.draw = { [weak self] in self?.annotate() }
         session.center = { [weak self] in self?.centerBar() }
         #if DEBUG
@@ -73,6 +93,7 @@ final class Panel: NSPanel {
         }
         #endif
         session.watchAudio()
+        window.delegate = self
         installMenu()
         installKeys()
         if let saved = UserDefaults.standard.string(forKey: "anchor") {
@@ -80,28 +101,67 @@ final class Panel: NSPanel {
             resize()
         } else { centerBar() }
         window.orderFrontRegardless()
+        if session.shortcut && !UserDefaults.standard.bool(forKey: "met") {
+            UserDefaults.standard.set(true, forKey: "met")
+            session.flash("点我，或按 ⌥ 空格")
+        }
     }
 
+    // The anchor is the top centre of the drop with its margin, wherever the window extends from it.
+    private static let head = Bar.row + Bar.inset * 2
+    private func pinned(_ area: CGRect) -> CGPoint {
+        CGPoint(x: min(max(area.minX + 70, anchor.x), area.maxX - 70).rounded(),
+                y: min(max(area.minY + Self.head, anchor.y), area.maxY).rounded())
+    }
+    private var area: CGRect? {
+        let center = CGPoint(x: anchor.x, y: anchor.y - Self.head / 2)
+        let screen = NSScreen.screens.first { $0.frame.contains(center) } ?? window.screen ?? NSScreen.main
+        return screen?.visibleFrame
+    }
     func savePosition() {
-        anchor = CGPoint(x: window.frame.midX, y: window.frame.maxY)
+        dragging = false
+        let frame = window.frame
+        anchor = CGPoint(x: frame.midX + session.shift, y: session.flipped ? frame.minY + Self.head : frame.maxY)
+        if let area { anchor = pinned(area) }
         resize()
-        anchor = CGPoint(x: window.frame.midX, y: window.frame.maxY)
         UserDefaults.standard.set(NSStringFromPoint(anchor), forKey: "anchor")
     }
     @objc func centerBar() {
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         guard let area = screen?.visibleFrame else { return }
-        anchor = CGPoint(x: area.midX,y: area.maxY - 8)
+        anchor = CGPoint(x: area.midX,y: area.maxY)
         resize()
         if !previewing { UserDefaults.standard.removeObject(forKey: "anchor") }
     }
     func resize() {
         status()
-        let screen = NSScreen.screens.first { $0.frame.insetBy(dx: -1,dy: -1).contains(anchor) } ?? window.screen ?? NSScreen.main
-        guard let area = screen?.visibleFrame else { return }
-        let w = session.span + Bar.inset * 2, h = Bar.row + session.extra + Bar.inset * 2
-        var frame = NSRect(x: min(max(area.minX, anchor.x-w/2),area.maxX-w),
-                           y: min(max(area.minY, anchor.y-h),area.maxY-h),width:w,height:h)
+        watch()
+        guard !dragging else { return }
+        let size = session.size
+        // Grow at once, shrink after the glass has finished leaving.
+        let room = CGSize(width: max(size.width, held.width), height: max(size.height, held.height))
+        held = room
+        place(room)
+        settle?.cancel()
+        guard room != size else { return }
+        settle = Task {
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled, !dragging else { return }
+            held = size
+            place(size)
+        }
+    }
+    private func place(_ size: CGSize) {
+        guard let area else { return }
+        let w = size.width + Bar.inset * 2, h = size.height + Bar.inset * 2
+        let at = pinned(area)
+        let flipped = at.y - Self.head / 2 < area.midY
+        var frame = NSRect(x: min(max(area.minX, at.x-w/2),area.maxX-w).rounded(),
+                           y: min(max(area.minY, flipped ? at.y-Self.head : at.y-h),area.maxY-h),width:w,height:h)
+        let slack = max(0, (size.width - session.rowWidth) / 2)
+        let shift = min(max(-slack, at.x - frame.midX), slack)
+        if session.flipped != flipped { session.flipped = flipped }
+        if session.shift != shift { session.shift = shift }
         if frame.intersects(avoid) {
             let candidates = [CGPoint(x:frame.minX,y:avoid.minY-h), CGPoint(x:frame.minX,y:avoid.maxY),
                               CGPoint(x:area.minX,y:frame.minY), CGPoint(x:area.maxX-w,y:frame.minY)]
@@ -111,17 +171,46 @@ final class Panel: NSPanel {
         }
         frame.origin.x.round(); frame.origin.y.round()
         if frame != window.frame { window.setFrame(frame, display: true) }
+        // A submitted text command should give the keyboard back immediately.
+        if session.compact, window.isKeyWindow, session.phase == .thinking || session.phase == .acting { yieldKey() }
+    }
+    private func yieldKey() {
+        window.orderOut(nil)
+        window.orderFrontRegardless()
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) {
         guard window != nil else { return }
         if session.busy { session.stop("显示器已变化") }
+        dragging = false
         clear(); endInk(); resize()
     }
     func applicationWillTerminate(_ notification: Notification) { session.endSession() }
 
+    @objc func toggle() {
+        if window.isVisible, !session.compact { fold() } else { present() }
+    }
+    func summon() {
+        if window.isKeyWindow, !session.compact { if !session.composing() { fold() } } else { present() }
+    }
+    private func fold() {
+        session.compact = true
+        resize()
+        if window.isKeyWindow { yieldKey() }
+    }
+    func windowDidResignKey(_ notification: Notification) {
+        guard notification.object as? NSWindow === window, !session.compact, !session.hasDraft else { return }
+        session.compact = true
+        resize()
+    }
+    @objc func popMenu() {
+        let frame = window.frame
+        let y = session.flipped ? frame.minY + Self.head : frame.maxY - Self.head
+        menu.popUp(positioning: nil, at: CGPoint(x: frame.midX + session.shift - session.rowWidth/2, y: y), in: nil)
+    }
     @objc func present() {
         if let pane = preferences, pane.isVisible { pane.makeKeyAndOrderFront(nil); return }
         endInk()
+        dragging = false
         session.compact = false
         focus += 1
         host.rootView = makeBar()
@@ -129,6 +218,7 @@ final class Panel: NSPanel {
         window.makeKeyAndOrderFront(nil)
     }
     @objc func hide() {
+        dragging = false
         endInk()
         session.endSession()
         window.orderOut(nil)
@@ -138,7 +228,7 @@ final class Panel: NSPanel {
         if ink != nil { endInk() }
         else if session.busy || session.connecting { session.stop() }
         else if !session.caption.isEmpty { session.closeResult() }
-        else { hide() }
+        else if !session.compact { fold() }
     }
     @objc func general() { settings(.general) }
     @objc func recent() { settings(.history) }
@@ -147,10 +237,11 @@ final class Panel: NSPanel {
         guard !session.busy else { return }
         if session.live || session.connecting { session.toggleMic() }
         clear()
-        let pane = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 468, height: 458),
+        let pane = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.size),
                             styleMask: [.titled,.closable], backing: .buffered, defer: false)
         previousApp = NSWorkspace.shared.frontmostApplication
         restoreBar = window.isVisible
+        session.hovering = false
         window.orderOut(nil)
         pane.delegate = self
         pane.title = "Kite 设置"
@@ -180,21 +271,32 @@ final class Panel: NSPanel {
         main.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edits
         NSApp.mainMenu = main
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
         item?.menu = menu
         status()
     }
+    private static let mark: NSImage = {
+        let path = NSBezierPath(cgPath: KiteMark().path(in: CGRect(x: 1, y: 1, width: 16, height: 16)).cgPath)
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+            NSColor.black.setFill()
+            path.fill()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Kite"
+        return image
+    }()
     func status() {
         guard let button = item?.button else { return }
-        let icon = ink != nil ? "pencil.tip" : session.phase == .confirm ? "hand.raised.fill" :
-            !session.sharing.isEmpty ? "rectangle.inset.filled.on.rectangle" : session.busy && session.phase != .hearing ? "stop.circle" : session.live ? "waveform" : "paperplane.fill"
+        let icon = ink != nil ? "pencil.tip" : session.phase == .confirm ? "hand.raised" :
+            !session.sharing.isEmpty ? "rectangle.inset.filled.on.rectangle" : session.live ? "waveform" : "kite"
         if icon != statusIcon {
-            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: "Kite")
+            button.image = icon == "kite" ? Self.mark : NSImage(systemSymbolName: icon, accessibilityDescription: "Kite")
             statusIcon = icon
         }
-        button.toolTip = "Kite · " + (ink != nil ? "屏幕标注" : session.status)
+        let tip = "Kite · " + (ink != nil ? "屏幕标注" : session.status)
+        if button.toolTip != tip { button.toolTip = tip }
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
@@ -204,7 +306,8 @@ final class Panel: NSPanel {
         }
         if ink != nil { add("结束标注", #selector(endInk)); return }
         let ready = !session.busy && preferences?.isVisible != true
-        add("唤起 Kite", #selector(present))
+        let shown = window.isVisible && !session.compact
+        add(shown ? "收起输入" : "唤起 Kite", #selector(toggle))
         add(session.live ? "关闭麦克风" : session.connecting ? "取消连接" : session.settings.conversation ? "开启实时对话" : "开启语音", #selector(voice), preferences?.isVisible != true)
         add(session.phase == .reading ? "停止朗读" : "停止任务", #selector(cancel), session.busy)
         menu.addItem(.separator())
@@ -219,8 +322,16 @@ final class Panel: NSPanel {
 
     func installKeys() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { (NSApp.delegate as? App)?.present() }
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var key = EventHotKeyID()
+            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                           nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
+            guard status == noErr, key.signature == 0x4B495445 else { return OSStatus(eventNotHandledErr) }
+            DispatchQueue.main.async { [id = key.id] in
+                guard let app = NSApp.delegate as? App else { return }
+                if id == 1 { app.summon() }
+                else if app.watchingInput { app.cancel() }
+            }
             return noErr
         }, 1, &type, nil, nil)
         session.shortcut = RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey),
@@ -231,39 +342,63 @@ final class Panel: NSPanel {
                   event.window === self.window || self.ink != nil else { return event }
             self.cancel(); return nil
         }) { observers.append(local) }
-        let flags: NSEvent.EventTypeMask = [.keyDown,.leftMouseDown,.rightMouseDown,.scrollWheel,.mouseMoved,.leftMouseDragged]
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: flags, handler: { [weak self] event in
-            guard let self, event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Desktop.stamp else { return }
-            if self.ink != nil && event.type == .keyDown && event.keyCode == 53 { self.endInk(); return }
-            guard self.session.busy else { return }
-            if event.type == .keyDown, event.keyCode == 53 { self.cancel(); return }
-            if self.session.conversing { return }
-            if event.type == .mouseMoved {
-                if [.confirm,.reading,.hearing].contains(self.session.phase) { return }
-                guard !self.window.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation),
-                      hypot(event.deltaX, event.deltaY) > 5 else { return }
+    }
+
+    // Global input is observed only while there is something to take over.
+    private var watchingInput: Bool { session.busy || session.connecting || ink != nil }
+    private func watch() {
+        guard !previewing else { return }
+        guard watchingInput != (takeover != nil) else { return }
+        guard watchingInput else {
+            // This can run inside the monitor's own handler, so remove it on the next pass.
+            DispatchQueue.main.async { [self] in
+                guard !watchingInput, let old = takeover else { return }
+                NSEvent.removeMonitor(old); takeover = nil
+                if let stopKey { UnregisterEventHotKey(stopKey); self.stopKey = nil }
             }
-            self.session.stop("已接管")
-        }) { observers.append(global) }
+            return
+        }
+        if AXIsProcessTrusted() { session.stopShortcut = "Esc" }
+        else {
+            let registered = RegisterEventHotKey(UInt32(kVK_Escape), UInt32(optionKey),
+                EventHotKeyID(signature: 0x4B495445, id: 2), GetApplicationEventTarget(), 0, &stopKey)
+            session.stopShortcut = registered == noErr ? "⌥ Esc" : ""
+        }
+        let flags: NSEvent.EventTypeMask = [.keyDown,.leftMouseDown,.rightMouseDown,.scrollWheel,.mouseMoved]
+        takeover = NSEvent.addGlobalMonitorForEvents(matching: flags) { [weak self] event in
+            guard let self, self.watchingInput else { return }
+            let escape = event.type == .keyDown && event.keyCode == 53
+            if !escape {
+                guard self.ink == nil, self.session.steering else { return }
+                if event.type == .scrollWheel && !event.momentumPhase.isEmpty { return }
+                if event.type == .mouseMoved {
+                    guard self.session.phase == .acting, hypot(event.deltaX, event.deltaY) > 5,
+                          !self.window.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation) else { return }
+                }
+            }
+            guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Desktop.stamp else { return }
+            if escape { self.cancel() } else { self.session.stop("已接管") }
+        }
     }
 
     @objc func annotate() {
         guard !session.busy, ink == nil, let screen = window.screen ?? NSScreen.main else { return }
         clear()
         if session.live || session.connecting { session.toggleMic() }
+        session.hovering = false
         window.orderOut(nil)
         let panel = Panel("Kite Ink", screen.visibleFrame)
         panel.hasShadow = false
         panel.contentView = NSHostingView(rootView: Ink { [weak self] in self?.endInk() })
         ink = panel
         panel.makeKeyAndOrderFront(nil)
-        status()
+        status(); watch()
     }
     @objc func endInk() {
         guard let ink else { return }
         ink.orderOut(nil)
         self.ink = nil
-        window.orderFrontRegardless(); status()
+        window.orderFrontRegardless(); status(); watch()
     }
     func point(_ mark: Guide) {
         clear()

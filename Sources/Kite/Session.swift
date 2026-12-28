@@ -3,6 +3,9 @@ import AVFoundation
 import KiteCore
 import os
 
+// Kept apart so a level change redraws the line and nothing else.
+@MainActor final class Meter: ObservableObject { @Published var level = 0.0 }
+
 @MainActor final class Session: ObservableObject {
     enum Phase { case idle, hearing, thinking, acting, confirm, reading, failed }
     enum Page: String, CaseIterable { case general = "交互", service = "服务", access = "权限", history = "本次记录" }
@@ -18,26 +21,37 @@ import os
     @Published var recovery: Page?
     @Published var sharing = ""
     @Published var shortcut = true
+    @Published var stopShortcut = "Esc"
     private var steps: [String] = []
     private var dismissNotice: Task<Void, Never>?
     private var submitted = ""
     private var restore = ""
     var composing: () -> Bool = { false }
-    @Published var phase: Phase = .idle
+    @Published var phase: Phase = .idle {
+        didSet { sound.protectTurn(busy) }
+    }
     @Published var live = false
-    @Published var compact = false
+    // Compact hides only the text field; confirmations and replies show regardless.
+    @Published var compact = true
+    @Published var hovering = false
+    @Published var flipped = false
+    @Published var shift: CGFloat = 0
     @Published var caption = ""
     @Published var transcript = ""
-    @Published var level = 0.0
+    let meter = Meter()
+    var level: Double { get { meter.level } set { meter.level = newValue } }
     @Published var draft = ""
     @Published var pending = ""
     var conversing: Bool { settings.conversation && servicePage == .talk && busy }
     var busy: Bool { phase != .idle && phase != .failed }
+    // The user's own input takes over only while a task depends on the desktop.
+    var steering: Bool { phase == .acting || phase == .confirm || (phase == .thinking && settings.vision && !conversing) }
     var settings = Preferences()
     var showMarker: (Guide) -> Void = { _ in }
     var draw: () -> Void = {}
     var center: () -> Void = {}
     var clearMarker: () -> Void = {}
+    var releaseKeyboard: () -> Bool = { false }
     var layout: () -> Void = {}
     var openSettings: (Page) -> Void = { _ in }
     private let sound = Sound()
@@ -101,7 +115,10 @@ import os
 
     func closeResult() {
         if phase == .reading { reset() }
-        if phase == .failed { phase = .idle }
+        if phase == .failed {
+            phase = .idle
+            if !draft.isEmpty { compact = false }
+        }
         caption = ""; recovery = nil; expanded = false; spokenRequest = ""
         clearMarker()
         layout()
@@ -148,7 +165,6 @@ import os
             else {
                 self.caption = "音频设备已变化，请重新开启麦克风"
                 self.phase = .failed
-                self.compact = false
                 self.layout()
             }
         }
@@ -161,7 +177,7 @@ import os
         sound.shutdown()
         level = 0
         clearHistory()
-        compact = false
+        compact = true; hovering = false
         layout()
     }
 
@@ -174,17 +190,21 @@ import os
             layout()
             return
         }
-        guard !settings.microphone.key.isEmpty else {
-            servicePage = settings.microphone.channel
-            if busy { flash("请先设置听写密钥") } else { openSettings(.service) }
-            return
-        }
         if phase == .reading { stop("已停止朗读") }
         connecting = true
         micID += 1
         let token = micID
         layout()
         Task { [self] in
+            await settings.loadingKeys?.value
+            guard micID == token else { return }
+            guard !settings.microphone.key.isEmpty else {
+                connecting = false
+                layout()
+                if busy { flash("请先设置语音密钥") }
+                else { servicePage = settings.microphone.channel; openSettings(.service) }
+                return
+            }
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
             guard micID == token else { return }
             do {
@@ -196,6 +216,7 @@ import os
                 }
                 connecting = false
                 live = true
+                sound.protectTurn(busy)
                 if phase == .failed { closeResult() }
                 layout()
             } catch {
@@ -222,7 +243,6 @@ import os
         if case .setup = error as? Issue { recovery = .access }
         if case .service = error as? Issue { recovery = .service }
         phase = .failed
-        compact = false
         caption = message
         layout()
     }
@@ -281,7 +301,10 @@ import os
                         return
                     }
                     try await perform(phrase, id, opened: early)
-                } catch { fail(error, id) }
+                } catch {
+                    if turn == id, submitted.isEmpty, transcript.isEmpty, draft.isEmpty, !composing() { draft = interrupted }
+                    fail(error, id)
+                }
             }
         case .ended:
             guard phase == .hearing else { return }
@@ -331,6 +354,7 @@ import os
         let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty, !composing() else { return }
         draft = ""
+        compact = true
         onset = .now
         if phase == .hearing { sound.cut() }
         rememberInterruption()
@@ -359,7 +383,6 @@ import os
         pending = "\(app) · \(label[p.action] ?? "")"
         details = p.text ?? ""
         if p.action == .key { details = ["return":"回车","tab":"Tab","escape":"Esc","space":"空格","find":"⌘ F","search":"⌘ F","copy":"⌘ C","selectAll":"⌘ A","up":"↑","down":"↓","left":"←","right":"→"][details] ?? details }
-        compact = false
         phase = .confirm
         layout()
         let permitted = await withCheckedContinuation { approval = $0 }
@@ -373,7 +396,6 @@ import os
         transcript = ""
         sharing = ""
         caption = text
-        if !text.isEmpty { compact = false }
         layout()
     }
 
@@ -425,6 +447,8 @@ import os
             flash("已打开")
             return
         }
+        await settings.loadingKeys?.value
+        try Task.checkCancellation()
         servicePage = .decide
         guard !settings.brain.key.isEmpty else { throw Issue.service("请先设置决策服务的密钥") }
         var trace = opened == nil ? "" : "已打开第一句指定的应用。"
@@ -489,9 +513,10 @@ import os
                 }
                 guard AXIsProcessTrusted() else { throw Issue.setup("允许辅助功能后才能操作") }
                 if action.needsConsent { try await confirm(action, app: shot.app) }
-                clearMarker()
                 try Task.checkCancellation()
+                if action.action == .key && !releaseKeyboard() { throw Desktop.stale }
                 try await Desktop.apply(action, to: shot)
+                clearMarker()
                 if [.click,.double].contains(action.action), let point = shot.location(action) { showMarker(Guide(click: point)) }
             }
             try Task.checkCancellation()
