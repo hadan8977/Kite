@@ -4,7 +4,25 @@ import KiteCore
 import os
 
 @MainActor final class Session: ObservableObject {
-    enum Phase { case idle, starting, hearing, thinking, acting, confirm, reading, failed }
+    enum Phase { case idle, hearing, thinking, acting, confirm, reading, failed }
+    enum Page: String, CaseIterable { case general = "交互", service = "服务", access = "权限", history = "本次记录" }
+    struct Entry: Identifiable {
+        let id = UUID(), time = Date()
+        let request: String, result: String, steps: [String]
+    }
+    @Published var history: [Entry] = []
+    @Published var connecting = false
+    @Published var expanded = false
+    @Published var notice = ""
+    @Published var details = ""
+    @Published var recovery: Page?
+    @Published var sharing = ""
+    @Published var shortcut = true
+    private var steps: [String] = []
+    private var dismissNotice: Task<Void, Never>?
+    private var submitted = ""
+    private var restore = ""
+    var composing: () -> Bool = { false }
     @Published var phase: Phase = .idle
     @Published var live = false
     @Published var compact = false
@@ -13,15 +31,18 @@ import os
     @Published var level = 0.0
     @Published var draft = ""
     @Published var pending = ""
+    var conversing: Bool { settings.conversation && live && servicePage == .talk && (phase == .hearing || phase == .reading) }
     var busy: Bool { phase != .idle && phase != .failed }
     var settings = Preferences()
-    var showMarker: (CGPoint) -> Void = { _ in }
+    var showMarker: (Guide) -> Void = { _ in }
+    var draw: () -> Void = {}
+    var center: () -> Void = {}
     var clearMarker: () -> Void = {}
     var layout: () -> Void = {}
-    var openSettings: () -> Void = {}
+    var openSettings: (Page) -> Void = { _ in }
     private let sound = Sound()
     private var work: Task<Void, Never>?
-    private var feed: Doubao.Samples.Continuation?
+    private var feed: Gateway.Samples.Continuation?
     private var approval: CheckedContinuation<Bool, Never>?
     private var turn = 0
     private var micID = 0
@@ -35,7 +56,51 @@ import os
         log.info("turn \(self.turn) \(stage, privacy: .public) \(ms) ms")
     }
 
+    var servicePage: Channel = .listen
+    private var dialogue = ""
+    @Published var spokenRequest = ""
+    func forgetContext() { previous = ""; dialogue = ""; spokenRequest = "" }
+
+    func clearHistory() {
+        history.removeAll()
+        forgetContext()
+        restore = ""
+    }
+
+    private func record(_ result: String, completed: Bool = false) {
+        guard !submitted.isEmpty else { return }
+        history.insert(Entry(request: submitted, result: result, steps: steps), at: 0)
+        if history.count > 12 { history.removeLast() }
+        if completed { previous = submitted }
+        submitted = ""
+    }
+
+    func flash(_ message: String) {
+        dismissNotice?.cancel()
+        notice = message
+        layout()
+        dismissNotice = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            notice = ""
+            layout()
+        }
+    }
+
+    func closeResult() {
+        if phase == .reading { reset() }
+        if phase == .failed { phase = .idle }
+        caption = ""; recovery = nil; expanded = false; spokenRequest = ""
+        clearMarker()
+        layout()
+    }
+
     func reset() {
+        record("已中断")
+        steps = []
+        dismissNotice?.cancel()
+        details = ""; notice = ""; sharing = ""; recovery = nil; spokenRequest = ""
+        expanded = false
         turn += 1
         work?.cancel()
         work = nil
@@ -53,63 +118,99 @@ import os
 
     func stop(_ message: String = "已停止") {
         let start = ContinuousClock.now
+        record(message)
+        let text = phase == .reading ? caption : ""
+        if connecting { micID += 1; connecting = false }
         reset()
-        caption = message
-        layout()
+        caption = text
+        flash(message)
         log.info("stop \(String(describing: start.duration(to: .now)), privacy: .public)")
+    }
+
+    func watchAudio() {
+        sound.inputLost = { [weak self] in
+            guard let self, self.live else { return }
+            if self.phase == .hearing && self.draft.isEmpty && !self.composing() { self.draft = self.transcript }
+            self.toggleMic()
+            if self.busy { self.flash("麦克风已断开") }
+            else {
+                self.caption = "音频设备已变化，请重新开启麦克风"
+                self.phase = .failed
+                self.compact = false
+                self.layout()
+            }
+        }
     }
 
     func endSession() {
         micID += 1
-        live = false
+        live = false; connecting = false
         reset()
         sound.shutdown()
         level = 0
-        previous = ""
+        clearHistory()
         compact = false
         layout()
     }
 
     func toggleMic() {
-        if live || phase == .starting {
-            if phase == .hearing || phase == .starting { reset() }
-            micID += 1; live = false; level = 0
-            sound.shutdown()
+        if live || connecting {
+            if phase == .hearing { reset() }
+            if phase == .reading { stop("已停止朗读") }
+            micID += 1; live = false; connecting = false; level = 0
+            sound.stopInput()
             layout()
             return
         }
-        guard !settings.voice.isEmpty else { openSettings(); return }
-        reset()
-        phase = .starting
-        layout()
+        guard !settings.microphone.key.isEmpty else {
+            servicePage = settings.microphone.channel
+            if busy { flash("请先设置听写密钥") } else { openSettings(.service) }
+            return
+        }
+        if phase == .reading { stop("已停止朗读") }
+        connecting = true
         micID += 1
         let token = micID
-        let id = turn
-        work = Task { [self] in
+        layout()
+        Task { [self] in
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
-            guard turn == id else { return }
+            guard micID == token else { return }
+            connecting = false
             do {
-                guard allowed else { throw Issue.hint("请在设置中允许麦克风") }
-                try sound.mic { [weak self] event, rms in
+                guard allowed else { throw Issue.setup("需要麦克风权限") }
+                let realtime = settings.conversation && settings.microphone.provider != .gemini
+                try sound.mic(rate: realtime ? 24000 : 16000) { [weak self] event, rms in
                     guard let self, self.micID == token, self.live else { return }
                     self.input(event, rms: rms)
                 }
                 live = true
-                phase = .idle
+                if phase == .failed { closeResult() }
                 layout()
             } catch {
                 sound.shutdown()
-                fail(error, id)
+                if busy { flash("麦克风不可用") } else { fail(error, turn) }
             }
         }
     }
 
+    func recover() {
+        if let recovery { openSettings(recovery); return }
+        if !restore.isEmpty && draft.isEmpty { draft = restore }
+        closeResult()
+    }
     private func fail(_ error: Error, _ id: Int) {
         guard turn == id else { return }
+        let message = (error as? Issue)?.errorDescription ?? (error is URLError ? "连接中断，请检查网络" : "操作中断，请检查连接或权限")
+        restore = submitted.isEmpty ? transcript : submitted
+        record(message)
+        if draft.isEmpty && !composing() { draft = restore }
+        if phase == .hearing && live { toggleMic() }
         reset()
+        if case .setup = error as? Issue { recovery = .access }
+        if case .service = error as? Issue { recovery = .service }
         phase = .failed
         compact = false
-        caption = (error as? Issue)?.errorDescription ?? (error as? URLError)?.localizedDescription ?? "操作中断，请检查连接或权限"
+        caption = message
         layout()
     }
 
@@ -120,26 +221,32 @@ import os
         switch event {
         case .begin(let data):
             onset = .now
+            let steering = submitted
+            servicePage = settings.microphone.channel
             reset()
             measure("voice-gated")
             phase = .hearing
             layout()
-            let (samples, writer) = Doubao.Samples.makeStream()
+            let (samples, writer) = Gateway.Samples.makeStream()
             feed = writer
             writer.yield((data,false))
             let id = turn
+            if settings.conversation {
+                work = Task { await conversation(samples,id) }
+                return
+            }
             work = Task { [self] in
                 var early: String?
                 var opening: Task<Void, Error>?
                 var candidate: String?
                 defer { opening?.cancel() }
                 do {
-                    let phrase = try await Doubao.listen(key: settings.voice, input: samples) { [weak self] result in
+                    let phrase = try await Gateway.listen(route: settings.asr, input: samples) { [weak self] result in
                         guard let self, self.turn == id else { return }
                         if self.transcript.isEmpty { self.measure("first-partial") }
                         self.transcript = result.text
                         self.layout()
-                        guard !result.final, self.settings.early, opening == nil,
+                        guard !result.final, self.settings.early, !self.settings.guideOnly, opening == nil,
                               let app = Command.firstClause(result.text) else { candidate = nil; return }
                         if candidate == app || Command.app(result.stable) == app {
                             early = app
@@ -154,7 +261,7 @@ import os
                     measure("asr-final")
                     if let opening { try await opening.value }
                     try Task.checkCancellation()
-                    try await perform(phrase, id, opened: early)
+                    try await perform(phrase, id, opened: early, steering: steering)
                 } catch { fail(error, id) }
             }
         case .more(let pcm): feed?.yield((pcm,false))
@@ -167,17 +274,47 @@ import os
         }
     }
 
+    private func conversation(_ samples: Gateway.Samples, _ id: Int) async {
+        do {
+            try Task.checkCancellation()
+            try await Gateway.converse(settings.microphone,samples:samples,context:dialogue) { [weak self] part in
+                guard let self, self.turn == id else { throw CancellationError() }
+                if case .heard(let request) = part { self.transcript = request; return }
+                if self.phase == .hearing && Command.stop(self.transcript) { self.stop(); throw CancellationError() }
+                if case .answer(let text) = part {
+                    self.phase = .reading
+                    self.caption = text
+                } else if case .audio(let data) = part {
+                    if self.phase != .reading { self.phase = .reading; self.layout() }
+                    try self.sound.enqueue(data,file:false)
+                    return
+                }
+                self.layout()
+            }
+            try Task.checkCancellation()
+            try await sound.drain()
+            try Task.checkCancellation()
+            spokenRequest = transcript
+            submitted = transcript.isEmpty ? "实时对话" : transcript
+            dialogue = String((submitted + "\n" + caption).prefix(2400))
+            let text = caption.isEmpty ? "已语音回复" : caption
+            record(text)
+            finish(text)
+        } catch { fail(error,id) }
+    }
+
     func submit() {
         let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty, !composing() else { return }
         draft = ""
         onset = .now
+        let steering = submitted
         reset()
         phase = .thinking
         layout()
         let id = turn
         work = Task {
-            do { try await perform(value, id, opened: nil) }
+            do { try await perform(value, id, opened: nil, steering: steering) }
             catch { fail(error, id) }
         }
     }
@@ -192,8 +329,10 @@ import os
     }
 
     private func confirm(_ p: Proposal, app: String) async throws {
-        let label: [Proposal.Kind:String] = [.click:"单击标记处", .double:"双击标记处", .key:"按键", .type:"输入"]
-        pending = "\(app)  ·  \(label[p.action] ?? "")  \(p.text ?? "")"
+        let label: [Proposal.Kind:String] = [.click:"单击", .double:"双击", .key:"按键", .type:"输入"]
+        pending = "\(app) · \(label[p.action] ?? "")"
+        details = p.text ?? ""
+        if p.action == .key { details = ["return":"回车","tab":"Tab","escape":"Esc","space":"空格","find":"⌘ F","search":"⌘ F","copy":"⌘ C","selectAll":"⌘ A","up":"↑","down":"↓","left":"←","right":"→"][details] ?? details }
         compact = false
         phase = .confirm
         layout()
@@ -203,8 +342,10 @@ import os
     }
 
     private func finish(_ text: String) {
+        record(text.isEmpty ? "已完成" : text, completed: true)
         phase = .idle
         transcript = ""
+        sharing = ""
         caption = text
         if !text.isEmpty { compact = false }
         layout()
@@ -212,48 +353,56 @@ import os
 
     private func reply(_ text: String, id: Int) async throws {
         finish(text)
-        guard settings.readAloud, !settings.voice.isEmpty, !text.isEmpty else { return }
+        guard settings.readAloud, !settings.tts.key.isEmpty, !text.isEmpty else { return }
         phase = .reading
         layout()
         do {
-            var playbackError: Error?
-            try await Doubao.read(text, key: settings.voice) { [weak self] bytes in
-                guard let self, self.turn == id, playbackError == nil else { return }
-                do { try self.sound.enqueue(bytes) } catch { playbackError = error }
+            var rest = text[...]
+            while !rest.isEmpty {
+                let part = rest.prefix(900)
+                var playbackError: Error?
+                try await Gateway.read(String(part), route: settings.tts) { [weak self] bytes in
+                    guard let self, self.turn == id, playbackError == nil else { return }
+                    do { try self.sound.enqueue(bytes, file: !self.settings.tts.streaming) } catch { playbackError = error }
+                }
+                try Task.checkCancellation()
+                if let playbackError { throw playbackError }
+                try await sound.drain()
+                try Task.checkCancellation()
+                rest = rest[part.endIndex...]
             }
-            try Task.checkCancellation()
-            if let playbackError { throw playbackError }
-            try await sound.drain()
-            try Task.checkCancellation()
             finish(text)
         } catch {
             guard id == turn else { return }
             sound.silence()
-            phase = .failed
-            caption = text + "\n朗读中断"
+            phase = .idle
+            caption = text + "\n" + ((error as? Issue)?.errorDescription ?? "朗读中断，请检查朗读服务")
             layout()
         }
     }
 
-    private func perform(_ phrase: String, _ id: Int, opened: String?) async throws {
+    private func perform(_ phrase: String, _ id: Int, opened: String?, steering: String) async throws {
         try Task.checkCancellation()
         guard !Command.clean(phrase).isEmpty else { finish(""); return }
         if Command.stop(phrase) { stop(); return }
         transcript = phrase
         phase = .acting
         layout()
-        if let target = Command.app(phrase) {
+        submitted = phrase
+        restore = ""
+        if let target = Command.app(phrase), !settings.guideOnly {
             if opened != target { try await Desktop.launch(target) }
             try Task.checkCancellation()
             measure("app-open")
-            previous = phrase
+            record("已打开应用", completed: true)
             finish("")
+            flash("已打开")
             return
         }
-        guard !settings.ark.isEmpty else { draft = phrase; throw Issue.hint("请在设置中填入方舟 API Key") }
+        servicePage = .decide
+        guard !settings.brain.key.isEmpty else { throw Issue.service("请先设置决策服务的密钥") }
         var trace = opened == nil ? "" : "已打开第一句指定的应用。"
-        let context = previous
-        previous = phrase
+        let context = steering.isEmpty ? previous : "刚刚中断，未完成：" + steering
         var last: Proposal?
         for _ in 0..<8 {
             try Task.checkCancellation()
@@ -261,19 +410,25 @@ import os
             layout()
             let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
             var shot: Snapshot?
-            if settings.vision, let pid, pid != getpid() {
+            if settings.vision {
+                guard let pid, pid != getpid() else { throw Issue.hint("请先切到目标窗口") }
                 shot = try await Desktop.capture(pid: pid)
                 try Task.checkCancellation()
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                       Desktop.frontWindow(pid) == shot?.id else { throw Desktop.stale }
+                guard shot?.isSecure != true else { throw Issue.hint("已暂停共享，请先离开密码框") }
                 measure("captured")
             }
-            let prompt = "上一条指令（仅供指代）：\(context)\n当前任务：\(phrase)\n前台：\(shot?.app ?? "无画面")\n本轮已执行：\(trace)"
-            let action = try await Doubao.decide(prompt, image: shot?.jpeg, key: settings.ark, model: settings.model)
+            sharing = shot?.app ?? ""
+            layout()
+            let mode = settings.guideOnly ? "仅指引，只可回答或标注。":""
+            let prompt = mode + "上一条指令（仅供指代）：\(context)\n当前任务：\(phrase)\n前台：\(shot?.app ?? "无画面")\n本轮已执行：\(trace)"
+            let action = try await Gateway.decide(prompt, image: shot?.jpeg, route: settings.brain)
             try Task.checkCancellation()
             measure("decision")
             guard last != action || action.action == .scroll else { throw Issue.hint("画面没有进展，请手动接管") }
             last = action
+            guard !settings.guideOnly || [.point,.answer].contains(action.action) else { throw Issue.hint("仅指引已开启，未执行操作") }
             phase = .acting
             layout()
             let text = action.text ?? ""
@@ -282,20 +437,34 @@ import os
                 try await reply(text, id: id)
                 return
             case .open:
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw Desktop.stale }
+                if let shot, Desktop.frontWindow(shot.pid) != shot.id { throw Desktop.stale }
                 guard let target = Command.apps[Command.clean(text)] else { throw Issue.hint("没有这个应用") }
                 try await Desktop.launch(target)
             default:
-                guard let shot else { throw Issue.hint("请在设置中开启前台窗口共享") }
-                if let point = shot.location(action) {
-                    showMarker(point)
-                    if action.action == .point { try await reply(text, id: id); return }
+                guard let shot else { throw Issue.setup("请先开启前台窗口共享") }
+                guard Desktop.frontWindow(shot.pid) == shot.id,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == shot.pid else { throw Desktop.stale }
+                if [.click, .double, .point].contains(action.action), let guide = Guide(action, shot) {
+                    showMarker(guide)
+                    if action.action == .point {
+                        if !settings.readAloud && !text.isEmpty && text.count <= 24 {
+                            record(text, completed: true)
+                            finish("")
+                        } else { try await reply(text.isEmpty ? "已标出位置" : text, id: id) }
+                        return
+                    }
                 }
+                guard AXIsProcessTrusted() else { throw Issue.setup("允许辅助功能后才能操作") }
                 if action.needsConsent { try await confirm(action, app: shot.app) }
                 clearMarker()
                 try Task.checkCancellation()
                 try await Desktop.apply(action, to: shot)
+                if [.click,.double].contains(action.action), let point = shot.location(action) { showMarker(Guide(click: point)) }
             }
             try Task.checkCancellation()
+            let verbs: [Proposal.Kind:String] = [.open:"打开应用",.click:"单击",.double:"双击",.type:"输入文字",.scroll:"滚动",.key:"按键"]
+            steps.append((shot?.app ?? "") + " · " + (verbs[action.action] ?? ""))
             measure("action")
             trace += "\n" + String(decoding: try JSONEncoder().encode(action), as: UTF8.self)
             try await Task.sleep(for: .milliseconds(100))

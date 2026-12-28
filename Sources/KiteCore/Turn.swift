@@ -1,11 +1,13 @@
 import Foundation
 
 public enum Issue: LocalizedError {
-    case hint(String)
-    public var errorDescription: String? { if case .hint(let text) = self { return text }; return nil }
+    case hint(String), setup(String), service(String)
+    public var errorDescription: String? {
+        switch self { case .hint(let text), .setup(let text), .service(let text): return text }
+    }
 }
 
-// 20 ms frames, 16 kHz mono PCM. Retain 160 ms before the two triggering frames.
+// 20 ms frames, 16 or 24 kHz mono PCM. Retain 160 ms before the two triggering frames.
 public struct VoiceGate {
     public enum Event { case begin(Data), more(Data), end(Data) }
     private var tail = Data()
@@ -18,7 +20,7 @@ public struct VoiceGate {
         if length == 0 {
             if !loud { noise = min(0.018, noise * 0.94 + rms * 0.06) }
             tail.append(frame)
-            if tail.count > 640 * 10 { tail.removeFirst(640) }
+            if tail.count > frame.count * 10 { tail.removeFirst(frame.count) }
             hot = loud ? hot + 1 : 0
             guard hot >= 2 else { return nil }
             let start = Data(tail)
@@ -28,7 +30,7 @@ public struct VoiceGate {
         }
         quiet = loud ? 0 : quiet + 1
         length += 1
-        if quiet >= 20 || length >= 1500 {
+        if quiet >= 20 || length >= 1490 {
             hot = 0; quiet = 0; length = 0
             return .end(frame)
         }
@@ -52,7 +54,9 @@ public enum Command {
         text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
     }
     public static func stop(_ text: String) -> Bool {
-        ["停","停下","停一下","暂停","停止","别动","别发","取消","等下","等一下","算了","不用了","stop"].contains(clean(text))
+        let clauses = text.split { "，。；！？,;!?.".contains($0) }.map { clean(String($0)) }.filter { !$0.isEmpty }
+        let stops = ["停","停下","停一下","暂停","停止","别动","别发","取消","等下","等一下","算了","不用了","stop"]
+        return stops.contains(clauses.last ?? "")
     }
     public static func app(_ text: String) -> String? {
         let word = clean(text)
@@ -62,7 +66,7 @@ public enum Command {
         return nil
     }
     public static func firstClause(_ text: String) -> String? {
-        guard let boundary = text.firstIndex(where: { "，,。；;！".contains($0) }) else { return nil }
+        guard !stop(text), let boundary = text.firstIndex(where: { "，,。；;！".contains($0) }) else { return nil }
         return app(String(text[..<boundary]))
     }
 }
@@ -76,6 +80,10 @@ public struct Proposal: Codable, Equatable {
     public var text: String?
     public var x: Int?
     public var y: Int?
+    public enum Mark: String, Codable, CaseIterable, Sendable { case point, ring, underline, box, arrow }
+    public var mark: Mark?
+    public var x2: Int?
+    public var y2: Int?
     public static let keys = ["return", "tab", "escape", "space", "down", "up", "left", "right", "find", "search", "selectAll", "copy"]
     public var needsConsent: Bool {
         switch action {
@@ -97,6 +105,11 @@ public struct Proposal: Codable, Equatable {
         case .type, .answer: valid = !t.isEmpty && t.utf16.count <= 2000
         case .open: valid = Command.apps[t.lowercased()] != nil
         case .scroll: valid = ["up","down"].contains(p.text ?? "")
+        }
+        if p.action == .point, let mark = p.mark, mark != .point {
+            guard (0...999).contains(p.x2 ?? -1), (0...999).contains(p.y2 ?? -1) else {
+                throw Issue.hint("标注位置不完整，请重试")
+            }
         }
         guard valid else { throw Issue.hint("这一步超出可执行范围，请换个说法") }
         return p

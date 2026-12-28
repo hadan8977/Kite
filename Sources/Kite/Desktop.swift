@@ -60,7 +60,7 @@ enum Desktop {
     }
 
     static func capture(pid: pid_t) async throws -> Snapshot {
-        guard CGPreflightScreenCaptureAccess() else { throw Issue.hint("请在设置中允许录屏") }
+        guard CGPreflightScreenCaptureAccess() else { throw Issue.setup("允许录屏后才能查看窗口") }
         guard let id = frontWindow(pid) else { throw Issue.hint("请先切到要操作的窗口") }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         guard let w = content.windows.first(where: {
@@ -110,13 +110,14 @@ enum Desktop {
     }
 
     @MainActor static func apply(_ action: Proposal, to original: Snapshot) async throws {
-        guard AXIsProcessTrusted() else { throw Issue.hint("请在设置中允许辅助功能") }
+        guard AXIsProcessTrusted() else { throw Issue.setup("需要辅助功能权限") }
         NSApp.keyWindow?.resignKey()
         let fresh = try await capture(pid: original.pid)
         try Task.checkCancellation()
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == original.pid,
               frontWindow(original.pid) == original.id, fresh.id == original.id, fresh.bounds == original.bounds else { throw stale }
         if action.action == .type || action.action == .key {
+            guard !fresh.isSecure, !original.isSecure else { throw Issue.hint("不能操作密码框") }
             guard let before = original.focus, let after = fresh.focus, CFEqual(before, after) else { throw stale }
         }
         let text = action.text ?? ""
@@ -147,7 +148,6 @@ enum Desktop {
             }
         case .type:
             guard let field = fresh.focus else { throw stale }
-            guard !fresh.isSecure else { throw Issue.hint("不能填写密码框") }
             try Task.checkCancellation()
             guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
                 throw Issue.hint("当前窗口不支持直接输入")

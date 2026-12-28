@@ -24,6 +24,9 @@ public enum Speech {
         public let text: String
         public let final: Bool
         public let stable: String
+        public init(text: String, final: Bool, stable: String) {
+            self.text = text; self.final = final; self.stable = stable
+        }
     }
 
     public static func decode(_ frame: Data, gunzip: (Data) throws -> Data) throws -> Transcript {
