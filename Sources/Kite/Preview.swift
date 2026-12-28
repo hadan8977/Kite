@@ -15,6 +15,12 @@ extension App {
                 else if c == .decide || provider != .volc { precondition((try! r.request("example")).url?.host == r.host) }
             }
         }
+        let old = #"[{"channel":"听写","provider":"Groq","model":"whisper-large-v3-turbo"},{"channel":"决策","provider":"MiniMax","model":"MiniMax-M3"},{"channel":"朗读","provider":"豆包","model":"seed-tts-2.0","voice":"kept","address":"","wire":"OpenAI Chat Completions"},{"channel":"实时对话","provider":"阶跃星辰"}]"#
+        let upgrade = Preferences.restore(Data(old.utf8))
+        precondition(upgrade.removed == [.listen, .decide, .talk])
+        precondition(upgrade.routes[0].host == "api.groq.com" && upgrade.routes[0].model == "whisper-large-v3-turbo")
+        precondition(upgrade.routes[1].address == "https://api.minimax.cn/anthropic/v1" && upgrade.routes[1].wire == .messages)
+        precondition(upgrade.routes[2].voice == "kept")
         let keys = Preferences()
         keys.setKey(0, "first")
         keys.choose(2, .ali)

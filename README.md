@@ -1,10 +1,14 @@
-# Kite 0.4.2
+# Kite 0.4.3
 
 Mac 桌面助手。Apple Silicon，macOS 26 及以上。语音和模型请求直连你选的服务商。
 
 ## 开始
 
 首次启动有三步：按 ⌥ 空格，选一家服务并粘贴密钥，打开权限。后两步可以跳过。完成后输入框里已填好「打开访达」，回车即可试用，不需要密钥。
+
+首次接入可选豆包、阿里云百炼、DeepSeek、Kimi、OpenAI、Gemini、Claude 或 Grok。选 DeepSeek 或 Kimi 时默认搭配豆包语音，选 Claude 时默认搭配 ElevenLabs。已填密钥的语音服务会保留。只用文字时可以跳过语音密钥。ElevenLabs 和 OpenRouter 也可在「设置 → 服务」里单独选择。
+
+从旧版升级时，原来选用的硅基流动、智谱、阶跃星辰、Groq 和 MiniMax 思考会转成自定义接口。请在「设置 → 服务」核对地址、模型和密钥，原预设的密钥不会复制到自定义接口。思考或朗读预设被移除时，对应的窗口共享或朗读开关会关闭。阶跃实时对话和 MiniMax 朗读需要重新选择服务。若已在 0.4.2 保存过设置，请核对当前服务和共享开关。
 
 | 想做的事 | 操作 |
 | --- | --- |
@@ -81,5 +85,5 @@ Mac 桌面助手。Apple Silicon，macOS 26 及以上。语音和模型请求直
 
 - `KiteCore` 只依赖 Foundation，处理分段、语音帧、指令和动作约束。
 - `Services` 声明路由和模型。`Gateway`、`Voice`、`Conversation` 处理网络协议。`Session` 管理轮次、取消和确认。`Sound` 与 `Desktop` 接系统。`App` 管窗口、菜单和快捷键。`Bar`、`Guide`、`Settings`、`Welcome` 是界面，`Preferences` 存设置与密钥，`KiteMark` 是标志。
-- 用 macOS 26 SDK 执行 `swift run KiteChecks` 和 `bash package.sh`。输出 `dist/Kite-0.4.2-arm64.dmg`，使用本机临时签名，未公证。调试构建可通过 `KITE_PREVIEW_DIR` 指向一个已有目录，仅导出自身的界面样张，跳过权限申请、钥匙串和联网。离屏预览使用模拟玻璃背景。
+- 用 macOS 26 SDK 执行 `swift run KiteChecks` 和 `bash package.sh`。输出 `dist/Kite-0.4.3-arm64.dmg`，使用本机临时签名，未公证。调试构建可通过 `KITE_PREVIEW_DIR` 指向一个已有目录，仅导出自身的界面样张，跳过权限申请、钥匙串和联网。离屏预览使用模拟玻璃背景。
 - `log stream --level info --predicate 'subsystem == "app.kite.desktop"'` 可查看本机检测到开口后的首段文字、定稿、窗口捕获、思考、动作和停止耗时。时钟从音量门限触发开始，不包含设备输入延迟。

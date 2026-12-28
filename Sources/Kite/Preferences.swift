@@ -55,8 +55,13 @@ enum Vault {
     init() {
         guard !previewing else { return }
         let prefs = UserDefaults.standard
-        if let data = prefs.data(forKey: "services"), let saved = Self.restore(data) { routes = saved }
-        else if let old = prefs.string(forKey: "model"), !old.isEmpty { routes[1].model = old }
+        if let data = prefs.data(forKey: "services") {
+            let saved = Self.restore(data)
+            routes = saved.routes
+            if saved.removed.contains(.decide) { vision = false }
+            if saved.removed.contains(.speak) { readAloud = false }
+            if saved.removed.contains(.talk) { conversation = false }
+        } else if let old = prefs.string(forKey: "model"), !old.isEmpty { routes[1].model = old }
         let accounts = routes.map(\.account)
         loadingKeys = Task {
             let keys = await Task.detached(priority: .userInitiated) { accounts.map(Vault.load) }.value
@@ -70,14 +75,37 @@ enum Vault {
         }
     }
 
-    // A lane whose service or model is gone starts over, and the others stay.
-    static func restore(_ data: Data) -> [Route]? {
-        struct Saved: Decodable { let route: Route?; init(from decoder: Decoder) { route = try? Route(from: decoder) } }
-        guard let saved = try? JSONDecoder().decode([Saved].self, from: data), saved.count == Channel.allCases.count else { return nil }
-        return zip(Channel.allCases, saved).map { channel, item in
-            guard let route = item.route, route.channel == channel else { return Route(channel) }
-            return route.provider == .ai && ["gpt-5-mini", "gpt-transcribe"].contains(route.model) ? Route(channel, .ai) : route
+    // Retiring a preset must never redirect a recording or a screenshot to a different provider.
+    static func restore(_ data: Data) -> (routes: [Route], removed: Set<Channel>) {
+        struct Saved: Decodable {
+            let route: Route?
+            let old: [String: String]
+            init(from decoder: Decoder) {
+                route = try? Route(from: decoder)
+                old = route == nil ? (try? [String: String](from: decoder)) ?? [:] : [:]
+            }
         }
+        let endpoints = ["硅基流动":"api.siliconflow.cn/v1", "智谱":"open.bigmodel.cn/api/paas/v4",
+                         "阶跃星辰":"api.stepfun.com/v1", "MiniMax":"api.minimax.cn/anthropic/v1", "Groq":"api.groq.com/openai/v1"]
+        let saved = (try? JSONDecoder().decode([Saved].self, from: data)) ?? []
+        var removed = Set<Channel>()
+        let routes = Channel.allCases.map { channel -> Route in
+            let item = saved.indices.contains(channel.index) ? saved[channel.index] : nil
+            if let route = item?.route, route.channel == channel, route.provider.supports(channel) {
+                return route.provider == .ai && ["gpt-5-mini", "gpt-transcribe"].contains(route.model) ? Route(channel, .ai) : route
+            }
+            removed.insert(channel)
+            if channel == .talk { return Route(.talk) }
+            var route = Route(channel, .custom)
+            guard let old = item?.old, old["channel"] == channel.rawValue, let name = old["provider"],
+                  let endpoint = endpoints[name], !(name == "MiniMax" && channel == .speak) else { return route }
+            route.address = "https://" + endpoint
+            route.model = old["model"] ?? ""
+            route.voice = old["voice"] ?? ""
+            if name == "MiniMax" { route.wire = .messages }
+            return route
+        }
+        return (routes, removed)
     }
     // The first lane of each group that shares a key.
     func keyed(_ lanes: [Int]) -> [Int] {
