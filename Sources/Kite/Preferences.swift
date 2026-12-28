@@ -42,6 +42,7 @@ enum Vault {
     @AppStorage("early") var early = true
     private(set) var loadingKeys: Task<Void, Never>?
     private var vault: [String: String] = [:]
+    private var changed = Set<String>()
     private var parked: [String: Route] = [:]
 
     var asr: Route { routes[0] }
@@ -61,6 +62,7 @@ enum Vault {
         loadingKeys = Task {
             let keys = await Task.detached(priority: .userInitiated) { accounts.map(Vault.load) }.value
             for i in routes.indices {
+                guard vault[accounts[i]] == nil else { continue }
                 vault[accounts[i]] = keys[i]
                 if routes[i].account == accounts[i] && routes[i].key.isEmpty { routes[i].key = keys[i] }
             }
@@ -78,44 +80,47 @@ enum Vault {
         routes[i].key = lender.key
     }
     func setKey(_ i: Int, _ value: String) {
-        for j in routes.indices where j == i || routes[j].shares(routes[i]) { routes[j].key = value }
+        let route = routes[i]
+        for j in routes.indices where j == i || routes[j].shares(route) { routes[j].key = value }
+        for r in routes + parked.values where r.account == route.account || r.shares(route) {
+            vault[r.account] = value
+            changed.insert(r.account)
+        }
     }
     func choose(_ i: Int, _ provider: Provider) {
-        let old = routes[i]
+        var old = routes[i]
         guard provider != old.provider else { return }
-        try? store(old)
+        old.key = ""
         parked["\(i)\(old.provider.rawValue)"] = old
         routes[i] = parked["\(i)\(provider.rawValue)"] ?? Route(old.channel, provider)
+        if i == 1 && !previewing { vision = false }
         borrow(i)
+        if routes[i].key.isEmpty { routes[i].key = vault[routes[i].account] ?? "" }
     }
     func move(_ i: Int, to address: String) {
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard routes[i].address != address else { return }
-        // A workspace belongs to the provider. A custom address is another host, so its key never follows.
-        guard routes[i].provider == .custom else {
-            for j in routes.indices where routes[j].provider == routes[i].provider { routes[j].address = address }
-            return
+        let provider = routes[i].provider
+        for j in routes.indices where j == i || provider == .ali && routes[j].provider == .ali {
+            routes[j].address = address
+            routes[j].key = vault[routes[j].account] ?? ""
+            if j == 1 && !previewing { vision = false }
         }
-        routes[i].address = address; routes[i].key = ""
     }
     // Finds the key kept for a newly chosen service.
     func recall(_ i: Int) async {
         let account = routes[i].account
         guard !previewing, routes[i].key.isEmpty else { return }
+        await loadingKeys?.value
         if vault[account] == nil {
             if !routes[i].address.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
             guard !Task.isCancelled else { return }
             let key = await Task.detached { Vault.load(account) }.value
             if vault[account] == nil { vault[account] = key }
         }
-        guard routes[i].account == account, routes[i].key.isEmpty else { return }
+        guard !Task.isCancelled, routes[i].account == account, routes[i].key.isEmpty else { return }
         routes[i].key = vault[account] ?? ""
         for j in routes.indices { borrow(j) }
-    }
-    private func store(_ route: Route) throws {
-        let key = route.key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !previewing, key != vault[route.account, default: ""] else { return }
-        try Vault.save(route.account, key)
-        vault[route.account] = key
     }
     // Returns what went wrong, if anything did.
     @discardableResult func commit() -> String? {
@@ -125,7 +130,14 @@ enum Vault {
             for field in [\Route.key, \Route.model, \Route.voice, \Route.address] {
                 routes[i][keyPath: field] = routes[i][keyPath: field].trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            do { try store(routes[i]) } catch { failure = error.localizedDescription }
+        }
+        for account in changed {
+            do {
+                let key = vault[account, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+                try Vault.save(account, key)
+                vault[account] = key
+                changed.remove(account)
+            } catch { failure = error.localizedDescription }
         }
         if let data = try? JSONEncoder().encode(routes) { UserDefaults.standard.set(data, forKey: "services") }
         return failure

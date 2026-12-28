@@ -14,6 +14,21 @@ extension App {
                 if !r.streaming || c == .decide { precondition((try! r.request("example")).url?.host == r.host) }
             }
         }
+        let keys = Preferences()
+        keys.setKey(0, "first")
+        keys.choose(2, .ali)
+        keys.setKey(0, "replacement")
+        keys.choose(2, .volc)
+        precondition(keys.tts.key == "replacement" && keys.brain.key.isEmpty)
+        keys.choose(0, .ali)
+        keys.setKey(2, "")
+        keys.choose(0, .volc)
+        precondition(keys.asr.key.isEmpty)
+        keys.choose(1, .custom)
+        keys.move(1, to: "https://one.example")
+        keys.setKey(1, "only-one")
+        keys.move(1, to: "https://two.example")
+        precondition(keys.brain.key.isEmpty)
         let reply = #"{"action":"answer","text":"OK"}"#
         let response = [["type":"text","text":reply]]
         let fixtures: [Wire:Gateway.JSON] = [
@@ -47,7 +62,7 @@ extension App {
         }
         centerBar()
         window.order(.below, relativeTo: 0)
-        for name in ["rest","live","connecting","input","draft","listen","interject","look","think","act","confirm","typing","keypress",
+        for name in ["rest","live","connecting","input","draft","listen","interject","look","think","act","confirm","confirm-draft","typing","keypress",
                      "reply","long","followup","speaking","spoken","service","access","failed","notice"] {
             s.reset()
             s.level = 0
@@ -65,6 +80,9 @@ extension App {
             case "think": s.phase = .thinking
             case "act": s.phase = .acting; s.sharing = "访达"
             case "confirm": s.phase = .confirm; s.pending = "访达 · 单击"; s.details = "季度提案.key"
+            case "confirm-draft":
+                s.compact = false; s.draft = "改成打开 PDF"
+                s.phase = .confirm; s.pending = "访达 · 单击"; s.details = "季度提案.key"
             case "typing":
                 s.phase = .confirm; s.pending = "备忘录 · 输入"
                 s.details = "下次评审从使用者第一次开口开始，先看窗口定位是否准确，再检查能否随时接管操作。"

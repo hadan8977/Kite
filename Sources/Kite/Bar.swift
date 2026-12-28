@@ -158,8 +158,8 @@ extension Session {
 
     // One line stays in the row. Anything longer unrolls beneath it.
     var line: String {
-        if !notice.isEmpty { return notice }
         if phase == .confirm { return pending }
+        if !notice.isEmpty { return notice }
         if !caption.isEmpty { return prose.isEmpty ? caption : question }
         return spoken.isEmpty && !sharing.isEmpty ? "在看\(sharing)" : spoken
     }
@@ -167,7 +167,9 @@ extension Session {
     private var question: String { transcript.isEmpty ? history.first { $0.result == caption }?.request ?? "" : transcript }
     var titled: Bool { phase == .confirm || !caption.isEmpty && !prose.isEmpty }
     var prose: String {
-        if phase == .confirm { return details }
+        if phase == .confirm {
+            return compact ? details : [pending, details].filter { !$0.isEmpty }.joined(separator: "\n")
+        }
         if caption.isEmpty { return !compact && hasDraft ? spoken : "" }
         return compact && !caption.contains("\n") && Ruler.size(caption).width <= 240 ? "" : caption
     }
@@ -224,8 +226,8 @@ struct Bar: View {
     // Old words leave before new ones arrive.
     private var swap: AnyTransition {
         let blur = AnyTransition(.blurReplace)
-        return reduced ? .opacity : .asymmetric(insertion: blur.animation(.easeOut(duration: 0.18).delay(0.08)),
-                                                removal: blur.animation(.easeOut(duration: 0.1)))
+        return reduced ? .opacity : .asymmetric(insertion: blur.animation(.easeOut(duration: 0.16).delay(0.1)),
+                                                removal: blur.animation(.easeOut(duration: 0.08)))
     }
 
     private func submit() {
@@ -294,7 +296,7 @@ struct Bar: View {
             else if !s.line.isEmpty {
                 Text(s.line).font(.entry).lineLimit(1).truncationMode(s.titled ? .tail : .head)
                     .foregroundStyle(s.titled ? .secondary : .primary)
-                    .allowsHitTesting(false).id(s.titled).transition(swap)
+                    .allowsHitTesting(false).contentTransition(.identity).id(s.phase).transition(swap)
             }
             Spacer(minLength: 0)
             ForEach(s.keys, id: \.self) { button($0).transition(swap) }

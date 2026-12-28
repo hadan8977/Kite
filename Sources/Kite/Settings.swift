@@ -7,21 +7,25 @@ struct AccessRows: View {
         ForEach(Access.allCases, id: \.self) { access in
             // Permissions change in System Settings, so each row looks again every second while visible.
             TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let granted = access.granted
+                let share = access == .screen && receiver != nil && granted
                 LabeledContent {
-                    if access.granted {
+                    if share {
+                        Toggle("共享前台窗口", isOn: $p.vision).labelsHidden()
+                            .toggleStyle(.switch).tint(.primary)
+                    } else if granted {
                         Image(systemName: "checkmark").font(.label).foregroundStyle(.secondary).accessibilityLabel("已允许")
                     } else {
-                        Button("允许") {
-                            if access == .screen { p.vision = true }
-                            access.request()
-                        }.accessibilityLabel("允许\(access.rawValue)")
+                        Button("允许") { access.request() }.accessibilityLabel("允许\(access.rawValue)")
                     }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: access.symbol).frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(access.rawValue)
-                            if access == .screen, let receiver { Text("发送给" + receiver).font(.callout).foregroundStyle(.secondary) }
+                            if share, let receiver {
+                                Text("共享前台窗口")
+                                Text("发送给" + receiver).font(.callout).foregroundStyle(.secondary)
+                            } else { Text(access.rawValue) }
                         }
                     }
                 }.frame(minHeight: 24)
@@ -161,6 +165,5 @@ struct SettingsView: View {
         .tint(scheme == .dark ? Color(white: 0.56) : Color(white: 0.16))
         .frame(width: Self.size.width, height: Self.size.height)
         .onChange(of: p.vision) { _, on in if on && !Access.screen.granted { Access.screen.request() } }
-        .onDisappear { p.commit() }
     }
 }
