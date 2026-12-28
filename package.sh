@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export SDKROOT="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
+swift build -c release --arch arm64 --sdk "$SDKROOT"
+bin=$(swift build -c release --arch arm64 --sdk "$SDKROOT" --show-bin-path)
+mkdir -p dist
+work=$(mktemp -d "$PWD/.build/stage.XXXXXXXX")
+app="$work/Kite.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+install -m 755 "$bin/Kite" "$app/Contents/MacOS/Kite"
+cp Packaging/Info.plist "$app/Contents/"
+mkdir -p "$PWD/.build/Kite.iconset"
+xcrun swift -sdk "$SDKROOT" Packaging/Icon.swift "$PWD/.build/Kite.iconset"
+iconutil -c icns .build/Kite.iconset -o "$app/Contents/Resources/Kite.icns"
+codesign --force --sign - --identifier app.kite.desktop "$app"
+codesign --verify --strict "$app"
+ln -s /Applications "$work/Applications"
+hdiutil create -quiet -ov -format UDZO -volname Kite -srcfolder "$work" "dist/Kite-0.1.0-arm64.dmg"
+echo "$PWD/dist/Kite-0.1.0-arm64.dmg"
