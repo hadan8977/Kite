@@ -13,10 +13,24 @@ public struct VoiceGate {
     private var tail = Data()
     private var noise = 0.002
     private var hot = 0, quiet = 0, length = 0
+    private var paused = 0
     public init() {}
 
-    public mutating func push(_ frame: Data, rms: Double) -> Event? {
+    // Drop the tail of a cancelled utterance. A timeout avoids locking out a noisy room.
+    public mutating func cut(untilQuiet: Bool = false) {
+        tail.removeAll(keepingCapacity: true)
+        hot = 0; quiet = 0; length = 0
+        paused = untilQuiet ? -1 : 75
+    }
+
+    public mutating func push(_ frame: Data, rms: Double, shortCommand: Bool = false) -> Event? {
         let loud = rms > max(0.008, noise * (length == 0 ? 3.4 : 2.2))
+        if paused != 0 {
+            quiet = loud ? 0 : quiet + 1
+            if paused > 0 { paused -= 1 }
+            if quiet == 6 || paused == 0 { quiet = 0; paused = 0 }
+            return nil
+        }
         if length == 0 {
             if !loud { noise = min(0.018, noise * 0.94 + rms * 0.06) }
             tail.append(frame)
@@ -30,7 +44,11 @@ public struct VoiceGate {
         }
         quiet = loud ? 0 : quiet + 1
         length += 1
-        if quiet >= 20 || length >= 1490 {
+        if length >= 1490 {
+            cut(untilQuiet: true)
+            return .end(frame)
+        }
+        if quiet >= (shortCommand ? 15 : 20) {
             hot = 0; quiet = 0; length = 0
             return .end(frame)
         }

@@ -31,7 +31,7 @@ import os
     @Published var level = 0.0
     @Published var draft = ""
     @Published var pending = ""
-    var conversing: Bool { settings.conversation && live && servicePage == .talk && (phase == .hearing || phase == .reading) }
+    var conversing: Bool { settings.conversation && servicePage == .talk && busy }
     var busy: Bool { phase != .idle && phase != .failed }
     var settings = Preferences()
     var showMarker: (Guide) -> Void = { _ in }
@@ -42,11 +42,11 @@ import os
     var openSettings: (Page) -> Void = { _ in }
     private let sound = Sound()
     private var work: Task<Void, Never>?
-    private var feed: Gateway.Samples.Continuation?
     private var approval: CheckedContinuation<Bool, Never>?
     private var turn = 0
     private var micID = 0
     private var previous = ""
+    private var unfinished = ""
     private let log = Logger(subsystem: "app.kite.desktop", category: "latency")
     private var onset = ContinuousClock.now
 
@@ -59,7 +59,19 @@ import os
     var servicePage: Channel = .listen
     private var dialogue = ""
     @Published var spokenRequest = ""
-    func forgetContext() { previous = ""; dialogue = ""; spokenRequest = "" }
+    func forgetContext() { previous = ""; unfinished = ""; dialogue = ""; spokenRequest = "" }
+
+    private func rememberInterruption() {
+        guard busy else { return }
+        let text = submitted.isEmpty ? transcript : submitted
+        guard !text.isEmpty, !Command.stop(text) else { return }
+        if servicePage == .talk {
+            dialogue = String((text + "\n" + caption + "（已打断）").prefix(2400))
+        } else if phase != .reading {
+            let progress = steps.isEmpty ? "" : "（已执行：" + steps.joined(separator: "、") + "）"
+            unfinished = String((unfinished + "\n" + text + progress).suffix(600))
+        }
+    }
 
     func clearHistory() {
         history.removeAll()
@@ -71,7 +83,7 @@ import os
         guard !submitted.isEmpty else { return }
         history.insert(Entry(request: submitted, result: result, steps: steps), at: 0)
         if history.count > 12 { history.removeLast() }
-        if completed { previous = submitted }
+        if completed { previous = submitted; unfinished = "" }
         submitted = ""
     }
 
@@ -104,8 +116,6 @@ import os
         turn += 1
         work?.cancel()
         work = nil
-        feed?.finish()
-        feed = nil
         approval?.resume(returning: false)
         approval = nil
         sound.silence()
@@ -118,6 +128,8 @@ import os
 
     func stop(_ message: String = "已停止") {
         let start = ContinuousClock.now
+        if phase == .hearing { sound.cut() }
+        rememberInterruption()
         record(message)
         let text = phase == .reading ? caption : ""
         if connecting { micID += 1; connecting = false }
@@ -175,7 +187,6 @@ import os
         Task { [self] in
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
             guard micID == token else { return }
-            connecting = false
             do {
                 guard allowed else { throw Issue.setup("需要麦克风权限") }
                 let realtime = settings.conversation && settings.microphone.provider != .gemini
@@ -183,10 +194,12 @@ import os
                     guard let self, self.micID == token, self.live else { return }
                     self.input(event, rms: rms)
                 }
+                connecting = false
                 live = true
                 if phase == .failed { closeResult() }
                 layout()
             } catch {
+                connecting = false
                 sound.shutdown()
                 if busy { flash("麦克风不可用") } else { fail(error, turn) }
             }
@@ -214,22 +227,19 @@ import os
         layout()
     }
 
-    private func input(_ event: VoiceGate.Event?, rms: Double) {
+    private func input(_ event: MicUpdate, rms: Double) {
         let next = min(1, rms * 12)
         if abs(level - next) > 0.07 || (next < 0.03 && level >= 0.03) { level = next }
-        guard let event else { return }
         switch event {
-        case .begin(let data):
+        case .began(let samples):
             onset = .now
-            let steering = submitted
-            servicePage = settings.microphone.channel
+            rememberInterruption()
+            let interrupted = submitted.isEmpty ? transcript : submitted
             reset()
+            servicePage = settings.microphone.channel
             measure("voice-gated")
             phase = .hearing
             layout()
-            let (samples, writer) = Gateway.Samples.makeStream()
-            feed = writer
-            writer.yield((data,false))
             let id = turn
             if settings.conversation {
                 work = Task { await conversation(samples,id) }
@@ -245,7 +255,9 @@ import os
                         guard let self, self.turn == id else { return }
                         if self.transcript.isEmpty { self.measure("first-partial") }
                         self.transcript = result.text
-                        self.layout()
+                        if self.phase == .hearing {
+                            self.sound.shortCommand(Command.app(result.text) != nil || Command.stop(result.text))
+                        }
                         guard !result.final, self.settings.early, !self.settings.guideOnly, opening == nil,
                               let app = Command.firstClause(result.text) else { candidate = nil; return }
                         if candidate == app || Command.app(result.stable) == app {
@@ -253,6 +265,7 @@ import os
                             opening = Task { @MainActor in
                                 guard self.turn == id else { return }
                                 try await Desktop.launch(app)
+                                if self.turn == id { self.steps.append("已打开 " + app) }
                             }
                         }
                         candidate = app
@@ -261,16 +274,21 @@ import os
                     measure("asr-final")
                     if let opening { try await opening.value }
                     try Task.checkCancellation()
-                    try await perform(phrase, id, opened: early, steering: steering)
+                    if Command.clean(phrase).isEmpty && !interrupted.isEmpty {
+                        finish("")
+                        if draft.isEmpty && !composing() { draft = interrupted; compact = false }
+                        flash("没听清，已暂停")
+                        return
+                    }
+                    try await perform(phrase, id, opened: early)
                 } catch { fail(error, id) }
             }
-        case .more(let pcm): feed?.yield((pcm,false))
-        case .end(let pcm):
-            if let feed {
-                feed.yield((pcm,true))
-                feed.finish(); self.feed = nil
-                measure("voice-end")
-            }
+        case .ended:
+            guard phase == .hearing else { return }
+            measure("voice-end")
+            phase = .thinking
+            layout()
+        case .level: break
         }
     }
 
@@ -279,10 +297,16 @@ import os
             try Task.checkCancellation()
             try await Gateway.converse(settings.microphone,samples:samples,context:dialogue) { [weak self] part in
                 guard let self, self.turn == id else { throw CancellationError() }
-                if case .heard(let request) = part { self.transcript = request; return }
-                if self.phase == .hearing && Command.stop(self.transcript) { self.stop(); throw CancellationError() }
+                if case .heard(let request) = part {
+                    self.transcript = request
+                    if self.settings.microphone.provider == .gemini && self.phase != .reading { return }
+                    guard Command.stop(request) else { return }
+                    self.stop()
+                    throw CancellationError()
+                }
+                if self.phase != .reading && Command.stop(self.transcript) { self.stop(); throw CancellationError() }
                 if case .answer(let text) = part {
-                    self.phase = .reading
+                    if self.phase != .reading { self.phase = .reading }
                     self.caption = text
                 } else if case .audio(let data) = part {
                     if self.phase != .reading { self.phase = .reading; self.layout() }
@@ -308,13 +332,15 @@ import os
         guard !value.isEmpty, !composing() else { return }
         draft = ""
         onset = .now
-        let steering = submitted
+        if phase == .hearing { sound.cut() }
+        rememberInterruption()
         reset()
+        servicePage = .decide
         phase = .thinking
         layout()
         let id = turn
         work = Task {
-            do { try await perform(value, id, opened: nil, steering: steering) }
+            do { try await perform(value, id, opened: nil) }
             catch { fail(error, id) }
         }
     }
@@ -381,7 +407,7 @@ import os
         }
     }
 
-    private func perform(_ phrase: String, _ id: Int, opened: String?, steering: String) async throws {
+    private func perform(_ phrase: String, _ id: Int, opened: String?) async throws {
         try Task.checkCancellation()
         guard !Command.clean(phrase).isEmpty else { finish(""); return }
         if Command.stop(phrase) { stop(); return }
@@ -402,12 +428,17 @@ import os
         servicePage = .decide
         guard !settings.brain.key.isEmpty else { throw Issue.service("请先设置决策服务的密钥") }
         var trace = opened == nil ? "" : "已打开第一句指定的应用。"
-        let context = steering.isEmpty ? previous : "刚刚中断，未完成：" + steering
+        let context = unfinished.isEmpty ? previous : "刚刚中断，仅供理解改口，不要自动重做：" + unfinished
         var last: Proposal?
-        for _ in 0..<8 {
+        var opening = opened
+        for step in 0..<8 {
             try Task.checkCancellation()
             phase = .thinking
             layout()
+            if settings.vision, let target = opening {
+                try await Desktop.waitForWindow(target)
+                opening = nil
+            }
             let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
             var shot: Snapshot?
             if settings.vision {
@@ -441,6 +472,7 @@ import os
                 if let shot, Desktop.frontWindow(shot.pid) != shot.id { throw Desktop.stale }
                 guard let target = Command.apps[Command.clean(text)] else { throw Issue.hint("没有这个应用") }
                 try await Desktop.launch(target)
+                opening = target
             default:
                 guard let shot else { throw Issue.setup("请先开启前台窗口共享") }
                 guard Desktop.frontWindow(shot.pid) == shot.id,
@@ -467,7 +499,7 @@ import os
             steps.append((shot?.app ?? "") + " · " + (verbs[action.action] ?? ""))
             measure("action")
             trace += "\n" + String(decoding: try JSONEncoder().encode(action), as: UTF8.self)
-            try await Task.sleep(for: .milliseconds(100))
+            if step < 7 && opening == nil { try await Task.sleep(for: .milliseconds(100)) }
         }
         throw Issue.hint("已走完八步，请确认下一步")
     }

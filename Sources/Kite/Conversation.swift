@@ -116,6 +116,20 @@ extension Gateway {
                 }
                 if done {
                     guard played || !answer.isEmpty else { throw issue }
+                    // OpenAI's input transcript is independent of response.done.
+                    if route.provider == .ai && input.isEmpty {
+                        let grace = Task { try await Task.sleep(for: .milliseconds(1500)); socket.cancel() }
+                        defer { grace.cancel() }
+                        while let event = try? await receive() {
+                            let type = event["type"] as? String
+                            if type == "conversation.item.input_audio_transcription.failed" { break }
+                            if type == "conversation.item.input_audio_transcription.completed" {
+                                if let text = event["transcript"] as? String { try await deliver(.heard(text)) }
+                                break
+                            }
+                        }
+                        try Task.checkCancellation()
+                    }
                     return
                 }
             }

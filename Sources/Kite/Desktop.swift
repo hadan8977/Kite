@@ -41,12 +41,34 @@ enum Desktop {
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
     }
 
-    static func frontWindow(_ pid: pid_t) -> CGWindowID? {
+    @MainActor static func waitForWindow(_ bundleID: String) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        repeat {
+            try Task.checkCancellation()
+            if let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == bundleID,
+               frontWindow(app.processIdentifier) != nil { return }
+            try await Task.sleep(for: .milliseconds(40))
+        } while ContinuousClock.now < deadline
+        throw Issue.hint("目标应用还没有可用窗口")
+    }
+
+    private static func frontInfo(_ pid: pid_t) -> [String:Any]? {
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         return windows?.first {
             $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0 &&
             ($0[kCGWindowAlpha as String] as? Double ?? 0) > 0
-        }?[kCGWindowNumber as String] as? CGWindowID
+        }
+    }
+    static func frontWindow(_ pid: pid_t) -> CGWindowID? {
+        frontInfo(pid)?[kCGWindowNumber as String] as? CGWindowID
+    }
+
+    private static func secure(_ field: AXUIElement?) -> Bool {
+        guard let field else { return false }
+        var subrole: CFTypeRef?
+        AXUIElementSetMessagingTimeout(field, 0.08)
+        AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+        return subrole as? String == "AXSecureTextField"
     }
 
     private static func focus(_ pid: pid_t) -> AXUIElement? {
@@ -59,7 +81,7 @@ enum Desktop {
         return (value as! AXUIElement)
     }
 
-    static func capture(pid: pid_t) async throws -> Snapshot {
+    static func capture(pid: pid_t, encode: Bool = true) async throws -> Snapshot {
         guard CGPreflightScreenCaptureAccess() else { throw Issue.setup("允许录屏后才能查看窗口") }
         guard let id = frontWindow(pid) else { throw Issue.hint("请先切到要操作的窗口") }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
@@ -76,17 +98,12 @@ enum Desktop {
         let filter = SCContentFilter(desktopIndependentWindow: w)
         try Task.checkCancellation()
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        guard let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.72]) else {
+        guard let jpeg = encode ? NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.72]) : Data() else {
             throw Issue.hint("无法读取窗口画面")
         }
         let field = focus(pid)
-        var subrole: CFTypeRef?
-        if let field {
-            AXUIElementSetMessagingTimeout(field, 0.08)
-            AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
-        }
         return Snapshot(id: w.windowID, pid: pid, app: w.owningApplication?.applicationName ?? "",
-                        bounds: w.frame, jpeg: jpeg, image: image, focus: field, isSecure: subrole as? String == "AXSecureTextField")
+                        bounds: w.frame, jpeg: jpeg, image: image, focus: field, isSecure: secure(field))
     }
 
     private static func onTop(_ id: CGWindowID, at point: CGPoint) -> Bool {
@@ -112,18 +129,26 @@ enum Desktop {
     @MainActor static func apply(_ action: Proposal, to original: Snapshot) async throws {
         guard AXIsProcessTrusted() else { throw Issue.setup("需要辅助功能权限") }
         NSApp.keyWindow?.resignKey()
-        let fresh = try await capture(pid: original.pid)
+        let clicking = action.action == .click || action.action == .double
+        let fresh = clicking ? try await capture(pid: original.pid, encode: false) : nil
         try Task.checkCancellation()
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == original.pid,
-              frontWindow(original.pid) == original.id, fresh.id == original.id, fresh.bounds == original.bounds else { throw stale }
+        guard CGPreflightScreenCaptureAccess(), NSWorkspace.shared.frontmostApplication?.processIdentifier == original.pid,
+              let info = frontInfo(original.pid), info[kCGWindowNumber as String] as? CGWindowID == original.id,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+              CGRect(dictionaryRepresentation: bounds) == original.bounds else { throw stale }
+        var field: AXUIElement?
         if action.action == .type || action.action == .key {
-            guard !fresh.isSecure, !original.isSecure else { throw Issue.hint("不能操作密码框") }
-            guard let before = original.focus, let after = fresh.focus, CFEqual(before, after) else { throw stale }
+            field = focus(original.pid)
+            guard !secure(field), !original.isSecure else { throw Issue.hint("不能操作密码框") }
+            guard let before = original.focus, let field, CFEqual(before, field) else { throw stale }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == original.pid,
+                  frontWindow(original.pid) == original.id else { throw stale }
         }
         let text = action.text ?? ""
         switch action.action {
         case .click, .double:
-            guard let point = original.location(action), onTop(original.id, at: point),
+            guard let fresh, fresh.id == original.id, fresh.bounds == original.bounds,
+                  let point = original.location(action), onTop(original.id, at: point),
                   let expected = original.patch(point), fresh.patch(point) == expected else { throw stale }
             for index in 1...(action.action == .double ? 2 : 1) {
                 for kind: CGEventType in [.leftMouseDown, .leftMouseUp] {
@@ -147,7 +172,7 @@ enum Desktop {
                 try send(event)
             }
         case .type:
-            guard let field = fresh.focus else { throw stale }
+            guard let field else { throw stale }
             try Task.checkCancellation()
             guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
                 throw Issue.hint("当前窗口不支持直接输入")

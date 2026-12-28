@@ -17,6 +17,27 @@ import KiteCore
         for _ in 0..<19 { guard case .more = gate.push(frame, rms: 0) else { fatalError("Early cutoff") } }
         guard case .end = gate.push(frame, rms: 0) else { fatalError("Missing end") }
 
+        for bytes in [640,960] {
+            let pcm = Data(count: bytes)
+            var interrupted = VoiceGate()
+            for _ in 0..<20 { _ = interrupted.push(pcm,rms:0.07) }
+            interrupted.cut()
+            for _ in 0..<6 { check(interrupted.push(pcm,rms:0.001) == nil) }
+            check(interrupted.push(pcm,rms:0.07) == nil)
+            guard case .begin(let head) = interrupted.push(pcm,rms:0.07) else { fatalError("Restart lost") }
+            check(head.count == 2 * bytes)
+            for _ in 0..<14 { guard case .more = interrupted.push(pcm,rms:0,shortCommand:true) else { fatalError("Cut short") } }
+            guard case .end = interrupted.push(pcm,rms:0,shortCommand:true) else { fatalError("No short endpoint") }
+            var endings = 0
+            for _ in 0..<1750 {
+                if case .end = interrupted.push(pcm,rms:0.07) { endings += 1 }
+            }
+            check(endings == 1)
+            for _ in 0..<6 { _ = interrupted.push(pcm,rms:0.001) }
+            check(interrupted.push(pcm,rms:0.07) == nil)
+            guard case .begin = interrupted.push(pcm,rms:0.07) else { fatalError("Quiet gap lost") }
+        }
+
         check(Array(try Speech.configuration().prefix(8)) == [17,17,16,0,0,0,0,1])
         let end = Speech.packet(frame, number: -2)
         check(Array(end.prefix(12)) == [17,35,0,0,255,255,255,254,0,0,2,128])

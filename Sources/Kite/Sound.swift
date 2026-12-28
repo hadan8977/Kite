@@ -1,18 +1,21 @@
 import AVFoundation
 import KiteCore
+import os
+
+enum MicUpdate { case began(Gateway.Samples), ended, level }
 
 // AVAudioEngine negotiates device format. All stateful conversion stays on the input tap.
 private final class Frames {
     let converter: AVAudioConverter
     let format: AVAudioFormat
-    let consume: @MainActor (VoiceGate.Event?, Double) -> Void
+    let consume: @MainActor (MicUpdate, Double) -> Void
     var pending = Data()
     var gate = VoiceGate()
     var ticks = 0
     var failed = false
     let lost: @MainActor () -> Void
 
-    init(_ source: AVAudioFormat, to target: AVAudioFormat, lost: @escaping @MainActor () -> Void, deliver: @escaping @MainActor (VoiceGate.Event?, Double) -> Void) throws {
+    init(_ source: AVAudioFormat, to target: AVAudioFormat, lost: @escaping @MainActor () -> Void, deliver: @escaping @MainActor (MicUpdate, Double) -> Void) throws {
         guard source.sampleRate > 0, source.channelCount > 0,
               let converter = AVAudioConverter(from: source, to: target) else {
             throw Issue.hint("没有可用的麦克风")
@@ -46,11 +49,46 @@ private final class Frames {
                 let sum = raw.bindMemory(to: Int16.self).reduce(0.0) { $0 + Double($1) * Double($1) }
                 return sqrt(sum / Double(stride / 2)) / 32768
             }
-            let event = gate.push(frame, rms: rms)
-            ticks += 1
-            if event != nil || ticks.isMultiple(of: 4) {
-                Task { @MainActor [consume] in consume(event, rms) }
-            }
+            push(frame, rms: rms)
+        }
+    }
+
+    // The tap owns framing. Only segment boundaries and meter readings cross to the UI.
+    private var output: Gateway.Samples.Continuation?
+    private var observed = 0
+    private let control = OSAllocatedUnfairLock(initialState: (revision: 0, short: false))
+    func cut() { control.withLock { $0.revision &+= 1; $0.short = false } }
+    func shortCommand(_ value: Bool) { control.withLock { $0.short = value } }
+    private func push(_ frame: Data, rms: Double) {
+        let (token, short) = control.withLock { $0 }
+        if observed != token {
+            gate.cut()
+            output?.finish()
+            output = nil
+            observed = token
+        }
+        let event = gate.push(frame, rms: rms, shortCommand: short)
+        ticks += 1
+        let update: MicUpdate
+        switch event {
+        case .begin(let head):
+            shortCommand(false)
+            let (samples, writer) = Gateway.Samples.makeStream()
+            output = writer
+            writer.yield((head,false))
+            update = .began(samples)
+        case .end(let tail):
+            output?.yield((tail,true))
+            output?.finish()
+            output = nil
+            update = .ended
+        default:
+            output?.yield((frame,false))
+            guard ticks.isMultiple(of: output == nil ? 6 : 3) else { return }
+            update = .level
+        }
+        DispatchQueue.main.async { [control, consume] in
+            if control.withLock({ $0.revision }) == token { consume(update,rms) }
         }
     }
 }
@@ -59,7 +97,10 @@ private final class Frames {
     private var engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let playback = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
-    private var tapped = false
+    private var frames: Frames?
+    private var tapped: Bool { frames != nil }
+    func cut() { frames?.cut() }
+    func shortCommand(_ value: Bool) { frames?.shortCommand(value) }
     var inputLost: () -> Void = {}
     private var deviceObserver: NSObjectProtocol?
     private var route = 0
@@ -79,7 +120,7 @@ private final class Frames {
         engine.connect(player, to: engine.mainMixerNode, format: playback)
     }
 
-    func mic(rate: Double, _ deliver: @escaping @MainActor (VoiceGate.Event?, Double) -> Void) throws {
+    func mic(rate: Double, _ deliver: @escaping @MainActor (MicUpdate, Double) -> Void) throws {
         shutdown()
         let node = engine.inputNode
         try node.setVoiceProcessingEnabled(true)
@@ -91,7 +132,7 @@ private final class Frames {
             self.inputLost()
         }, deliver: deliver)
         node.installTap(onBus: 0, bufferSize: 960, format: input) { buffer, _ in frames.feed(buffer) }
-        tapped = true
+        self.frames = frames
         try engine.start()
     }
 
@@ -128,7 +169,7 @@ private final class Frames {
         generation += 1
         scheduled = 0
         if player.isPlaying { player.stop() }
-        if !tapped {
+        if !tapped && engine.isRunning {
             engine.stop()
             if route > 0, engine.inputNode.isVoiceProcessingEnabled { try? engine.inputNode.setVoiceProcessingEnabled(false) }
         }
@@ -136,7 +177,7 @@ private final class Frames {
     func stopInput() {
         guard tapped else { return }
         engine.inputNode.removeTap(onBus: 0)
-        tapped = false
+        frames = nil
         route += 1
         if player.isPlaying { return }
         engine.stop()
