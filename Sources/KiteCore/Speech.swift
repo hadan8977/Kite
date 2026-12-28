@@ -61,6 +61,7 @@ public enum Speech {
         let row = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any]
         let code = row?["code"] as? Int ?? -1
         if code == 20000000 { return .end }
+        if code == 45000010 { throw Issue.service("豆包语音的密钥不对") }
         guard code == 0 else { throw Issue.hint("朗读返回 \(code)") }
         if let raw = row?["data"] as? String, let audio = Data(base64Encoded: raw), !audio.isEmpty { return .audio(audio) }
         return .skip

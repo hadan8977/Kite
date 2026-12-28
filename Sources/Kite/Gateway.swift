@@ -10,7 +10,7 @@ enum Gateway {
         return URLSession(configuration: config, delegate: Direct(), delegateQueue: nil)
     }()
 
-    private static func voiceRequest(_ url: String, resource: String, key: String) -> URLRequest {
+    static func voiceRequest(_ url: String, resource: String, key: String) -> URLRequest {
         var request = URLRequest(url: URL(string: url)!)
         request.setValue(key, forHTTPHeaderField: "X-Api-Key")
         request.setValue(resource, forHTTPHeaderField: "X-Api-Resource-Id")
@@ -40,8 +40,8 @@ enum Gateway {
     typealias Samples = AsyncStream<(Data, Bool)>
     static func listen(route: Route, input: Samples, update: @escaping @MainActor (Speech.Transcript) -> Void) async throws -> String {
         try route.validate()
-        if route.provider == .ali { return try await qwen(route, input: input, update: update) }
-        if route.provider != .volc { return try await transcribe(route, input) }
+        guard route.provider.streaming else { return try await transcribe(route, input) }
+        guard route.provider == .volc else { return try await dictate(route, input, update: update) }
         var req = voiceRequest("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
                                resource: route.model, key: route.key)
         req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Api-Connect-Id")
@@ -50,11 +50,13 @@ enum Gateway {
         socket.resume()
         defer { socket.cancel(with: .goingAway, reason: nil) }
         func receive() async throws -> Speech.Transcript {
-            guard case .data(let frame) = try await socket.receive() else { throw Issue.hint("语音结果读取失败") }
+            let message: URLSessionWebSocketTask.Message
+            do { message = try await socket.receive() } catch { throw explain(error, socket, name: "豆包听写") }
+            guard case .data(let frame) = message else { throw Issue.hint("语音结果读取失败") }
             return try Speech.decode(frame, gunzip: gunzip)
         }
         return try await withTaskCancellationHandler {
-            try await socket.send(.data(try Speech.configuration()))
+            do { try await socket.send(.data(try Speech.configuration())) } catch { throw explain(error, socket, name: "豆包听写") }
             _ = try await receive()
             let sender = Task {
                 var index: Int32 = 2
@@ -84,41 +86,20 @@ enum Gateway {
         } onCancel: { socket.cancel() }
     }
 
+    static func refusal(_ name: String, _ code: Int) -> Issue {
+        let reason = [400: "的密钥或模型不对", 401: "的密钥不对", 402: "的额度不够", 403: "的密钥没有权限", 404: "没有这个模型", 429: "的请求超限了"]
+        return Issue.service(name + (reason[code] ?? "返回 \(code)"))
+    }
     static func check(_ response: URLResponse, name: String) throws {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200...299).contains(code) else {
-            let reason = [401: "的密钥不对", 402: "的额度不够", 403: "的密钥没有权限", 404: "没有这个模型", 429: "的请求超限了"]
-            throw Issue.service(name + (reason[code] ?? "返回 \(code)"))
-        }
+        guard (200...299).contains(code) else { throw refusal(name, code) }
     }
-
-    static func read(_ text: String, route: Route, output: @escaping @MainActor (Data) -> Void) async throws {
-        try route.validate()
-        if route.provider == .ali { _ = try await qwen(route, text: text, output: output); return }
-        if route.provider != .volc {
-            let bytes = try await synthesize(route, text)
-            try Task.checkCancellation()
-            await output(bytes)
-            return
-        }
-        var req = voiceRequest("https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse",
-                               resource: route.model, key: route.key)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let params: [String: Any] = ["text": text, "speaker": route.voice,
-            "audio_params": ["format": "pcm", "sample_rate": 24000] as [String: Any]]
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["req_params": params])
-        let (bytes, response) = try await session.bytes(for: req)
-        try check(response, name: "朗读")
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            switch try Speech.tts(line) {
-            case .audio(let pcm): await output(pcm)
-            case .end: return
-            case .skip: continue
-            }
-        }
-        throw Issue.hint("朗读中断了")
+    // Why a socket failed. The handshake answer or the closing words say more than the error does.
+    static func explain(_ error: Error, _ socket: URLSessionWebSocketTask, name: String) -> Error {
+        if Task.isCancelled { return CancellationError() }
+        if let answer = socket.response as? HTTPURLResponse, answer.statusCode != 101 { return refusal(name, answer.statusCode) }
+        guard let words = socket.closeReason.flatMap({ String(data: $0, encoding: .utf8) }), !words.isEmpty else { return error }
+        return words.lowercased().contains("api key") ? refusal(name, 401) : Issue.service(name + "没有接通")
     }
 
     static func decide(_ prompt: String, image: Data?, route: Route) async throws -> Proposal {
@@ -153,11 +134,6 @@ enum Gateway {
             if let jpeg { parts.append(["type":"image_url","image_url":["url":"data:image/jpeg;base64," + jpeg]]) }
             let user: Any = jpeg == nil ? prompt as Any : parts as Any
             body["messages"] = [["role":"system","content":rules],["role":"user","content":user]] as [JSON]
-            switch route.provider {
-            case .volc,.deep,.glm: body["thinking"] = ["type":"disabled"]
-            case .ali: body["enable_thinking"] = false
-            default: break
-            }
             if route.provider == .volc { body["max_tokens"] = 640 }
         case .responses:
             path = "responses"
@@ -166,14 +142,13 @@ enum Gateway {
             body["input"] = [["role":"user","content":parts] as JSON]
             body["instructions"] = rules
             body["store"] = false
-            if route.model == "gpt-5-mini" { body["reasoning"] = ["effort":"minimal"] }
         case .messages:
             path = "messages"
             var parts: [JSON] = []
             if let jpeg { parts.append(["type":"image","source":["type":"base64","data":jpeg,"media_type":"image/jpeg"]]) }
             parts.append(["type":"text","text":prompt])
             body["messages"] = [["role":"user","content":parts] as JSON]
-            body["max_tokens"] = 1200
+            body["max_tokens"] = 4096
             body["system"] = rules
         case .generate:
             guard !route.model.contains("/") else { throw Issue.service("Gemini 模型名不对") }
@@ -182,10 +157,21 @@ enum Gateway {
             if let jpeg { parts.append(["inlineData":["mimeType":"image/jpeg","data":jpeg]]) }
             body = ["systemInstruction":["parts":[["text":rules]]],"contents":[["role":"user","parts":parts] as JSON]]
         }
+        // One small step at a time, so each service thinks as little as it allows.
+        switch route.provider {
+        case .volc,.deep: body["thinking"] = ["type":"disabled"]
+        case .ali: body["enable_thinking"] = false
+        case .kimi: body["reasoning_effort"] = "low"
+        case .gemini: body["reasoning_effort"] = route.preset ? "minimal" : "low"
+        case .ai: body["reasoning"] = ["effort":route.preset ? "none" : "low"]
+        case .grok,.router: body["reasoning"] = ["effort":"low"]
+        case .claude: body["output_config"] = ["effort":"low"]
+        default: break
+        }
         var request = try route.request(path)
         request.httpBody = try JSONSerialization.data(withJSONObject:body)
         let (data,response) = try await session.data(for:request)
-        try check(response,name:route.provider.name)
+        try check(response,name:route.provider.lead)
         guard let row = try JSONSerialization.jsonObject(with:data) as? JSON else { throw Issue.service("思考服务的返回格式不对") }
         return try decodeDecision(route.wire,row)
     }

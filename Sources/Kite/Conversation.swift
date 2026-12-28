@@ -7,39 +7,12 @@ extension Gateway {
 
     static func converse(_ route: Route, samples: Samples, context: String,
                          deliver: @escaping @MainActor (Chunk) throws -> Void) async throws {
-        try route.validate()
-        let gemini = route.provider == .gemini, step = route.provider == .step
-        let issue = Issue.service("\(route.provider.name)没有接通")
-        var url = URLComponents()
-        url.scheme = "wss"; url.host = route.host
-        url.path = gemini ? "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent" : "/v1/realtime"
-        if !gemini { url.queryItems = [URLQueryItem(name:"model",value:route.model)] }
-        guard let endpoint = url.url else { throw issue }
-        var req = URLRequest(url:endpoint)
-        if gemini { req.setValue(route.key,forHTTPHeaderField:"x-goog-api-key") }
-        else { req.setValue("Bearer " + route.key,forHTTPHeaderField:"Authorization") }
-        let socket = session.webSocketTask(with:req)
-        socket.resume()
-        defer { socket.cancel(with:.goingAway,reason:nil) }
-        func send(_ row: JSON) async throws {
-            try Task.checkCancellation()
-            try await socket.send(.string(String(decoding:try JSONSerialization.data(withJSONObject:row),as:UTF8.self)))
-        }
-        func receive() async throws -> JSON {
-            let data: Data
-            switch try await socket.receive() {
-            case .data(let bytes): data = bytes
-            case .string(let text): data = Data(text.utf8)
-            @unknown default: throw issue
-            }
-            try Task.checkCancellation()
-            guard let row = try JSONSerialization.jsonObject(with:data) as? JSON, row["error"] == nil else { throw issue }
-            return row
-        }
+        let line = try Line(route), service = route.provider, gemini = service == .gemini
+        defer { line.close() }
         let rules = "你是 Kite，简短自然地用中文回答。只能语音问答，无法查看或操作桌面。操作请求请提示键入指令。用户要求停止时不要继续。"
         let instructions = rules + (context.isEmpty ? "" : "\n上一轮问答，仅供参考：\n" + context)
         try await withTaskCancellationHandler {
-            let timeout = Task { try await Task.sleep(for:.seconds(65)); socket.cancel() }
+            let timeout = Task { try await Task.sleep(for:.seconds(65)); line.close() }
             defer { timeout.cancel() }
             if gemini {
                 let config: JSON = ["responseModalities":["AUDIO"],
@@ -48,45 +21,57 @@ extension Gateway {
                     "systemInstruction":["parts":[["text":instructions]]],
                     "realtimeInputConfig":["automaticActivityDetection":["disabled":true]],
                     "inputAudioTranscription":JSON(),"outputAudioTranscription":JSON()]
-                try await send(["setup":setup])
-                guard try await receive()["setupComplete"] != nil else { throw issue }
-                try await send(["realtimeInput":["activityStart":JSON()]])
+                try await line.send(["setup":setup])
+                try await line.wait(for: "setupComplete")
+                try await line.send(["realtimeInput":["activityStart":JSON()]])
             } else {
-                guard try await receive()["type"] as? String == "session.created" else { throw issue }
                 var settings: JSON = ["instructions":instructions]
-                if step {
+                if service == .ali {
                     settings["voice"] = route.voice
                     settings["modalities"] = ["text","audio"]
-                    settings["input_audio_format"] = "pcm16"; settings["output_audio_format"] = "pcm16"
+                    settings["audio"] = ["input":["format":["type":"pcm","sample_rate":16000] as JSON],
+                                         "output":["format":["type":"pcm","sample_rate":24000] as JSON]]
                     settings["turn_detection"] = NSNull()
+                    settings["input_audio_transcription"] = ["model":"qwen3-asr-flash-realtime"]
                 } else {
-                    settings["type"] = "realtime"
-                    let format: JSON = ["type":"audio/pcm","rate":24000]
-                    let mic: JSON = ["format":format,"turn_detection":NSNull(),"transcription":["model":"gpt-transcribe"]]
-                    settings["audio"] = ["input":mic,"output":["voice":route.voice,"format":format] as JSON]
+                    let grok = service == .grok
+                    var mic: JSON = ["format":["type":"audio/pcm","rate":route.rate] as JSON,
+                                     "transcription":["model":grok ? "grok-transcribe" : "gpt-transcribe"]]
+                    var speaker: JSON = ["format":["type":"audio/pcm","rate":24000] as JSON]
+                    if grok {
+                        settings["voice"] = route.voice
+                        settings["turn_detection"] = ["type":NSNull()]
+                        settings["reasoning"] = ["effort":"none"]
+                    } else {
+                        settings["type"] = "realtime"
+                        mic["turn_detection"] = NSNull()
+                        speaker["voice"] = route.voice
+                    }
+                    settings["audio"] = ["input":mic,"output":speaker]
                 }
-                try await send(["type":"session.update","session":settings])
-                guard try await receive()["type"] as? String == "session.updated" else { throw issue }
+                try await line.wait(for: "session.created")
+                try await line.send(["type":"session.update","session":settings])
+                try await line.wait(for: "session.updated")
             }
             let sender = Task {
                 do {
                     for await (pcm,last) in samples {
                         let data = pcm.base64EncodedString()
-                        if gemini { try await send(["realtimeInput":["audio":["mimeType":"audio/pcm;rate=16000","data":data]]]) }
-                        else { try await send(["type":"input_audio_buffer.append","audio":data]) }
+                        if gemini { try await line.send(["realtimeInput":["audio":["mimeType":"audio/pcm;rate=16000","data":data]]]) }
+                        else { try await line.send(["type":"input_audio_buffer.append","audio":data]) }
                         if last { break }
                     }
-                    if gemini { try await send(["realtimeInput":["activityEnd":JSON()]]) }
+                    if gemini { try await line.send(["realtimeInput":["activityEnd":JSON()]]) }
                     else {
-                        try await send(["type":"input_audio_buffer.commit"])
-                        try await send(["type":"response.create"])
+                        try await line.send(["type":"input_audio_buffer.commit"])
+                        try await line.send(["type":"response.create"])
                     }
-                } catch { socket.cancel() }
+                } catch { line.close() }
             }
             defer { sender.cancel() }
             var input = "", answer = "", played = false
             while true {
-                let row = try await receive()
+                let row = try await line.receive()
                 var done = false, bytes: [String] = []
                 let lastInput = input, lastAnswer = answer
                 if let event = row["serverContent"] as? JSON {
@@ -102,7 +87,7 @@ extension Gateway {
                     case "response.output_audio_transcript.delta","response.audio_transcript.delta": answer += delta
                     case "response.output_audio.delta","response.audio.delta": bytes = [delta]
                     case "response.done":
-                        if let state = (row["response"] as? JSON)?["status"] as? String, state != "completed" { throw issue }
+                        if let state = (row["response"] as? JSON)?["status"] as? String, state != "completed" { throw line.lost }
                         done = true
                     default: break
                     }
@@ -110,17 +95,17 @@ extension Gateway {
                 if lastInput != input { try await deliver(.heard(input)) }
                 if lastAnswer != answer { try await deliver(.answer(answer)) }
                 for encoded in bytes {
-                    guard let audio = Data(base64Encoded:encoded), !audio.isEmpty else { throw issue }
+                    guard let audio = Data(base64Encoded:encoded), !audio.isEmpty else { throw line.lost }
                     try await deliver(.audio(audio))
                     played = true
                 }
                 if done {
-                    guard played || !answer.isEmpty else { throw issue }
-                    // OpenAI's input transcript is independent of response.done.
-                    if route.provider == .ai && input.isEmpty {
-                        let grace = Task { try await Task.sleep(for: .milliseconds(1500)); socket.cancel() }
+                    guard played || !answer.isEmpty else { throw line.lost }
+                    // The transcript of the question is independent of response.done.
+                    if !gemini && input.isEmpty {
+                        let grace = Task { try await Task.sleep(for: .milliseconds(1500)); line.close() }
                         defer { grace.cancel() }
-                        while let event = try? await receive() {
+                        while let event = try? await line.receive() {
                             let type = event["type"] as? String
                             if type == "conversation.item.input_audio_transcription.failed" { break }
                             if type == "conversation.item.input_audio_transcription.completed" {
@@ -133,6 +118,6 @@ extension Gateway {
                     return
                 }
             }
-        } onCancel: { socket.cancel() }
+        } onCancel: { line.close() }
     }
 }

@@ -55,8 +55,7 @@ enum Vault {
     init() {
         guard !previewing else { return }
         let prefs = UserDefaults.standard
-        if let data = prefs.data(forKey: "services"), let saved = try? JSONDecoder().decode([Route].self, from: data),
-           saved.map(\.channel) == Channel.allCases { routes = saved }
+        if let data = prefs.data(forKey: "services"), let saved = Self.restore(data) { routes = saved }
         else if let old = prefs.string(forKey: "model"), !old.isEmpty { routes[1].model = old }
         let accounts = routes.map(\.account)
         loadingKeys = Task {
@@ -71,6 +70,15 @@ enum Vault {
         }
     }
 
+    // A lane whose service or model is gone starts over, and the others stay.
+    static func restore(_ data: Data) -> [Route]? {
+        struct Saved: Decodable { let route: Route?; init(from decoder: Decoder) { route = try? Route(from: decoder) } }
+        guard let saved = try? JSONDecoder().decode([Saved].self, from: data), saved.count == Channel.allCases.count else { return nil }
+        return zip(Channel.allCases, saved).map { channel, item in
+            guard let route = item.route, route.channel == channel else { return Route(channel) }
+            return route.provider == .ai && ["gpt-5-mini", "gpt-transcribe"].contains(route.model) ? Route(channel, .ai) : route
+        }
+    }
     // The first lane of each group that shares a key.
     func keyed(_ lanes: [Int]) -> [Int] {
         lanes.filter { i in !lanes.contains { $0 < i && routes[$0].shares(routes[i]) } }
@@ -96,6 +104,13 @@ enum Vault {
         if i == 1 && !previewing { vision = false }
         borrow(i)
         if routes[i].key.isEmpty { routes[i].key = vault[routes[i].account] ?? "" }
+    }
+    // One service for everything. A job it doesn't do keeps its service if that has a key, or takes a companion.
+    func adopt(_ provider: Provider) {
+        for i in 0...2 {
+            if provider.supports(routes[i].channel) { choose(i, provider) }
+            else if routes[i].key.isEmpty { choose(i, Provider.groups[0].contains(provider) ? .volc : .eleven) }
+        }
     }
     func move(_ i: Int, to address: String) {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1,4 +1,4 @@
-# Kite 0.4.1
+# Kite 0.4.2
 
 Mac 桌面助手。Apple Silicon，macOS 26 及以上。语音和模型请求直连你选的服务商。
 
@@ -28,9 +28,9 @@ Mac 桌面助手。Apple Silicon，macOS 26 及以上。语音和模型请求直
 
 ## 两种对话
 
-**边说边操作**　听写、思考、朗读三路配合。豆包和百炼边说边出字，其他服务说完整句再识别。说话会打断上一轮。连续两次识别到同一个应用，或结果已稳定时，会提前打开名单内的应用，其余动作等说完再执行。
+**边说边操作**　听写、思考、朗读三路配合。OpenRouter 和自定义服务说完整句再识别，其余边说边出字。说话会打断上一轮。连续两次识别到同一个应用，或结果已稳定时，会提前打开名单内的应用，其余动作等说完再执行。
 
-**实时对话**　在「服务」里选阶跃、Gemini 或 OpenAI，麦克风便直接与它对话，此时不使用听写。它可以被打断，带着上一轮问答的前 2,400 个字符，不会操作桌面。需要操作时点「转为指令」，核对后发送。选「关闭」恢复语音操作。键入的内容始终按指令处理。
+**实时对话**　在「服务」里选百炼、OpenAI、Gemini 或 Grok，麦克风便直接与它对话，此时不使用听写。它可以被打断，带着上一轮问答的前 2,400 个字符，不会操作桌面。需要操作时点「转为指令」，核对后发送。选「关闭」恢复语音操作。键入的内容始终按指令处理。
 
 本机每 20 毫秒处理一帧声音。待机时连续两帧（40 毫秒）达到音量门限即开口，已有任务时需五帧（100 毫秒）。识别到完整的打开或停止指令后，静音等待由 400 毫秒缩短到 300 毫秒。
 
@@ -41,20 +41,19 @@ Mac 桌面助手。Apple Silicon，macOS 26 及以上。语音和模型请求直
 | 服务 | 听写 | 思考 | 朗读 | 实时对话 |
 | --- | --- | --- | --- | --- |
 | 豆包 | [实时](https://docs.volcengine.com/docs/doubao-voice/bidirectional-streaming-automatic-speech-recognition-websocket?lang=zh) | [方舟](https://docs.volcengine.com/docs/ark/image-understanding?lang=zh) | [流式](https://docs.volcengine.com/docs/doubao-voice/http-chunked-sse-unidirectional-streaming-v3?lang=zh) | — |
-| 阿里云百炼 | [实时](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-interaction-process) | [千问](https://help.aliyun.com/zh/model-studio/qwen-vl-compatible-with-openai) | [流式](https://help.aliyun.com/zh/model-studio/interactive-process-of-qwen-tts-realtime-synthesis) | — |
-| 硅基流动 | [整句](https://docs.siliconflow.cn/docs/api/audio-transcriptions-post) | [Kimi](https://docs.siliconflow.cn/docs/userguide/capabilities/vision) | [整段](https://docs.siliconflow.cn/docs/api/audio-speech-post) | — |
-| 智谱 | [整句](https://docs.bigmodel.cn/api-reference/模型-api/语音转文本) | [GLM](https://docs.bigmodel.cn/cn/guide/models/vlm/glm-4.6v) | [整段](https://docs.bigmodel.cn/api-reference/模型-api/文本转语音) | — |
-| 阶跃星辰 | [整句](https://platform.stepfun.com/docs/zh/api-reference/audio/transcriptions) | [Step](https://platform.stepfun.com/docs/zh/guides/models/vision) | [整段](https://platform.stepfun.com/docs/zh/api-reference/audio/create-audio.md) | [StepAudio](https://platform.stepfun.com/docs/zh/guides/developer/realtime) |
-| MiniMax | — | [Messages](https://platform.minimax.cn/docs/guides/text-models-matrix) | [整段](https://platform.minimax.cn/docs/api-reference/speech-t2a-http) | — |
+| 阿里云百炼 | [实时](https://help.aliyun.com/zh/model-studio/qwen-asr-realtime-interaction-process) | [千问](https://help.aliyun.com/zh/model-studio/vision) | [流式](https://help.aliyun.com/zh/model-studio/interactive-process-of-qwen-tts-realtime-synthesis) | [Omni](https://help.aliyun.com/zh/model-studio/realtime) |
 | DeepSeek | — | [Flash](https://api-docs.deepseek.com/guides/vision/) | — | — |
-| Gemini | — | [Chat](https://ai.google.dev/gemini-api/docs/openai) | — | [Live](https://ai.google.dev/gemini-api/docs/live-api/capabilities) |
-| OpenAI | [整句](https://developers.openai.com/api/docs/guides/speech-to-text) | [Responses](https://developers.openai.com/api/docs/guides/images-vision) | — | [Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations) |
-| Anthropic | — | [Messages](https://platform.claude.com/docs/en/build-with-claude/vision) | — | — |
-| Groq | [整句](https://console.groq.com/docs/speech-to-text) | — | — | — |
-| OpenRouter | — | [Chat](https://openrouter.ai/docs/guides/overview/multimodal/image-understanding) | — | — |
+| Kimi | — | [K3](https://platform.kimi.com/docs/guide/use-kimi-vision-model) | — | — |
+| OpenAI | [实时](https://developers.openai.com/api/docs/guides/realtime-transcription) | [Responses](https://developers.openai.com/api/docs/guides/images-vision) | [Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations) | [Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations) |
+| Gemini | [实时](https://aistudio.google.com/docs/live-api/live-transcribe) | [Chat](https://aistudio.google.com/docs/openai) | [流式](https://aistudio.google.com/docs/speech-generation) | [Live](https://aistudio.google.com/docs/live-api) |
+| Claude | — | [Messages](https://platform.claude.com/docs/en/build-with-claude/vision) | — | — |
+| Grok | [实时](https://docs.grok.com/developers/model-capabilities/audio/speech-to-text) | [Responses](https://docs.grok.com/developers/model-capabilities/images/understanding) | [流式](https://docs.grok.com/developers/model-capabilities/audio/text-to-speech) | [Voice](https://docs.grok.com/developers/model-capabilities/audio/speech-to-speech) |
+| ElevenLabs | [实时](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) | — | [流式](https://elevenlabs.io/docs/api-reference/text-to-speech/stream) | — |
+| OpenRouter | [整句](https://openrouter.ai/docs/guides/overview/multimodal/stt) | [Chat](https://openrouter.ai/docs/guides/overview/multimodal/image-understanding) | [流式](https://openrouter.ai/docs/guides/overview/multimodal/tts) | — |
 
-- 默认豆包用新版[语音 API Key](https://console.volcengine.com/speech/app)和[方舟 API Key](https://console.volcengine.com/ark/region:cn-beijing/apiKey)。语音开通流式识别 2.0 小时版，需要朗读时另开通语音合成 2.0。方舟可填模型或兼容的推理接入点 ID。百炼预设为[北京地域](https://help.aliyun.com/zh/model-studio/base-url)，可填工作空间 ID。
-- 自定义服务填写 HTTPS 基址，包含版本前缀，省略下表中的末尾路径。每路单独填写密钥。模型和音色填写厂商 ID。使用截图需支持图片输入。硅基流动听写接口未明确列出 WAV 支持，需用账号验证。
+- 默认豆包用新版[语音 API Key](https://console.volcengine.com/speech/app)和[方舟 API Key](https://console.volcengine.com/ark/region:cn-beijing/apiKey)。语音开通流式识别 2.0 小时版，需要朗读时另开通语音合成 2.0。方舟可填模型或兼容的推理接入点 ID。百炼预设为[北京地域](https://help.aliyun.com/zh/model-studio/base-url)，可填工作空间 ID。改用 `qwen3.8-omni-flash-realtime` 对话时必须填写。
+- 自定义服务填写 HTTPS 基址，包含版本前缀，省略下表中的末尾路径。每路单独填写密钥。模型和音色填写厂商 ID。使用截图需支持图片输入。硅基流动、智谱、阶跃星辰、Groq 等兼容 OpenAI 接口的服务从这里接入。
+- OpenAI 的朗读由实时模型完成，[原朗读接口](https://developers.openai.com/api/docs/deprecations)于 2027 年 1 月 6 日停用，个别字句可能与原文不完全一致。
 - 失败后不会把语音、截图或密钥转发给其他服务商。
 
 | 自定义格式 | 自动追加路径 | 数据约定 |
@@ -82,5 +81,5 @@ Mac 桌面助手。Apple Silicon，macOS 26 及以上。语音和模型请求直
 
 - `KiteCore` 只依赖 Foundation，处理分段、语音帧、指令和动作约束。
 - `Services` 声明路由和模型。`Gateway`、`Voice`、`Conversation` 处理网络协议。`Session` 管理轮次、取消和确认。`Sound` 与 `Desktop` 接系统。`App` 管窗口、菜单和快捷键。`Bar`、`Guide`、`Settings`、`Welcome` 是界面，`Preferences` 存设置与密钥，`KiteMark` 是标志。
-- 用 macOS 26 SDK 执行 `swift run KiteChecks` 和 `bash package.sh`。输出 `dist/Kite-0.4.1-arm64.dmg`，使用本机临时签名，未公证。调试构建可通过 `KITE_PREVIEW_DIR` 指向一个已有目录，仅导出自身的界面样张，跳过权限申请、钥匙串和联网。离屏预览使用模拟玻璃背景。
+- 用 macOS 26 SDK 执行 `swift run KiteChecks` 和 `bash package.sh`。输出 `dist/Kite-0.4.2-arm64.dmg`，使用本机临时签名，未公证。调试构建可通过 `KITE_PREVIEW_DIR` 指向一个已有目录，仅导出自身的界面样张，跳过权限申请、钥匙串和联网。离屏预览使用模拟玻璃背景。
 - `log stream --level info --predicate 'subsystem == "app.kite.desktop"'` 可查看本机检测到开口后的首段文字、定稿、窗口捕获、思考、动作和停止耗时。时钟从音量门限触发开始，不包含设备输入延迟。

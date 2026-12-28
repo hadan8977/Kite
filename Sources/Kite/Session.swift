@@ -216,8 +216,7 @@ import os
             guard micID == token else { return }
             do {
                 guard allowed else { throw Issue.setup("麦克风未允许") }
-                let realtime = settings.conversation && settings.microphone.provider != .gemini
-                try sound.mic(rate: realtime ? 24000 : 16000) { [weak self] event, rms in
+                try sound.mic(rate: settings.microphone.rate) { [weak self] event, rms in
                     guard let self, self.micID == token, self.live else { return }
                     self.input(event, rms: rms)
                 }
@@ -428,7 +427,7 @@ import os
                 var playbackError: Error?
                 try await Gateway.read(String(part), route: settings.tts) { [weak self] bytes in
                     guard let self, self.turn == id, playbackError == nil else { return }
-                    do { try self.sound.enqueue(bytes, file: !self.settings.tts.streaming) } catch { playbackError = error }
+                    do { try self.sound.enqueue(bytes, file: self.settings.tts.provider == .custom) } catch { playbackError = error }
                 }
                 try Task.checkCancellation()
                 if let playbackError { throw playbackError }

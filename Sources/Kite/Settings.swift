@@ -68,7 +68,7 @@ struct SettingsView: View {
         Section {
             Toggle(isOn: $p.vision) { Text("共享前台窗口"); Text("发送给\(p.brain.receiver)") }
             Toggle("只回答和标注", isOn: $p.guideOnly)
-            Toggle("边说边打开应用", isOn: $p.early).disabled(p.guideOnly || p.conversation || !p.asr.streaming)
+            Toggle("边说边打开应用", isOn: $p.early).disabled(p.guideOnly || p.conversation || !p.asr.provider.streaming)
             Toggle("朗读回答", isOn: $p.readAloud).disabled(!p.tts.ready && !p.readAloud)
         }
         Section("权限") { AccessRows(p: p) }
@@ -104,7 +104,8 @@ struct SettingsView: View {
             Section {
                 DisclosureGroup("模型") {
                     ForEach(known, id: \.self) { i in
-                        TextField(p.routes[i].channel.name, text: $p.routes[i].model)
+                        // Grok reads aloud with its only voice model.
+                        if i != 2 || p.tts.provider != .grok { TextField(p.routes[i].channel.name, text: $p.routes[i].model) }
                         if i > 1 { TextField(p.routes[i].channel.name + "音色", text: $p.routes[i].voice) }
                     }
                     if let i = known.first(where: { p.routes[$0].provider == .ali }) {
@@ -114,11 +115,13 @@ struct SettingsView: View {
             }
         }
     }
-    // Services that stream come first.
+    // Domestic, international, then your own.
     @ViewBuilder private func options<T: Hashable>(_ lane: Channel, _ tag: @escaping (Provider) -> T) -> some View {
-        let all = Provider.allCases.filter { $0.supports(lane) }, split = lane == .listen || lane == .speak
-        if split { ForEach(all.filter(\.streaming), id: \.self) { Text($0.name).tag(tag($0)) }; Divider() }
-        ForEach(all.filter { !split || !$0.streaming }, id: \.self) { Text($0.name).tag(tag($0)) }
+        let groups = Provider.groups.map { $0.filter { $0.supports(lane) } }.filter { !$0.isEmpty }
+        ForEach(groups, id: \.self) { group in
+            if group != groups.first { Divider() }
+            ForEach(group, id: \.self) { Text($0.name).tag(tag($0)) }
+        }
     }
     private var talk: Binding<Provider?> {
         Binding(get: { p.conversation ? p.routes[3].provider : nil }, set: { choice in

@@ -11,7 +11,8 @@ extension App {
                 r.key = "fixture-secret"
                 try! r.validate()
                 precondition(!String(decoding:try! JSONEncoder().encode(r),as:UTF8.self).contains(r.key))
-                if !r.streaming || c == .decide { precondition((try! r.request("example")).url?.host == r.host) }
+                if c == .talk || c == .listen && provider.streaming && provider != .volc { precondition((try! r.socket()).url?.host == r.host) }
+                else if c == .decide || provider != .volc { precondition((try! r.request("example")).url?.host == r.host) }
             }
         }
         let keys = Preferences()
@@ -128,8 +129,15 @@ extension App {
         for step in 0...2 {
             let tour = Tour()
             tour.step = step
-            if step == 1 { fresh.choose(0, .ali); fresh.choose(1, .ali); fresh.choose(2, .ali) }
+            if step == 1 { fresh.adopt(.ai) }
             await preview("welcome-\(step + 1)", Welcome.size, Welcome(tour: tour, p: fresh, shortcut: true) {})
+            if step == 1 {
+                fresh.adopt(.claude)
+                precondition(fresh.brain.provider == .claude && fresh.asr.provider == .eleven && fresh.tts.provider == .eleven)
+                await preview("welcome-2-claude", Welcome.size, Welcome(tour: tour, p: fresh, shortcut: true) {})
+                fresh.adopt(.volc)
+                await preview("welcome-2-doubao", Welcome.size, dark: true, Welcome(tour: tour, p: fresh, shortcut: true) {})
+            }
         }
         await preview("welcome-1-dark", Welcome.size, dark: true, Welcome(tour: Tour(), p: fresh, shortcut: true) {})
         await preview("ink", CGSize(width: 320, height: 80), Ink {})
