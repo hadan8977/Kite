@@ -91,7 +91,9 @@ enum Vault {
         var removed = Set<Channel>()
         let routes = Channel.allCases.map { channel -> Route in
             let item = saved.indices.contains(channel.index) ? saved[channel.index] : nil
-            if let route = item?.route, route.channel == channel, route.provider.supports(channel) {
+            if var route = item?.route, route.channel == channel, route.provider.supports(channel) {
+                // Before 0.4.4 all audio routes stored the unused Chat default.
+                if channel != .decide && route.wire == .chat { route.wire = Route(channel, route.provider).wire }
                 return route.provider == .ai && ["gpt-5-mini", "gpt-transcribe"].contains(route.model) ? Route(channel, .ai) : route
             }
             removed.insert(channel)
@@ -107,10 +109,7 @@ enum Vault {
         }
         return (routes, removed)
     }
-    // The first lane of each group that shares a key.
-    func keyed(_ lanes: [Int]) -> [Int] {
-        lanes.filter { i in !lanes.contains { $0 < i && routes[$0].shares(routes[i]) } }
-    }
+    // Keep each template and manual format separate. Credentials belong to an address.
     private func borrow(_ i: Int) {
         guard routes[i].key.isEmpty, let lender = routes.first(where: { !$0.key.isEmpty && $0.shares(routes[i]) }) else { return }
         routes[i].key = lender.key
@@ -123,22 +122,34 @@ enum Vault {
             changed.insert(r.account)
         }
     }
-    func choose(_ i: Int, _ provider: Provider) {
+    func choose(_ i: Int, _ provider: Provider, format: Wire? = nil) {
+        var next = Route(routes[i].channel, provider)
+        if let format { next.wire = format }
+        if next.wire == .tts { next.model = "grok-tts" }
         var old = routes[i]
-        guard provider != old.provider else { return }
+        guard old.slot != next.slot else { return }
         old.key = ""
-        parked["\(i)\(old.provider.rawValue)"] = old
-        routes[i] = parked["\(i)\(provider.rawValue)"] ?? Route(old.channel, provider)
+        parked[old.slot] = old
+        routes[i] = parked[next.slot] ?? next
         if i == 1 && !previewing { vision = false }
         borrow(i)
         if routes[i].key.isEmpty { routes[i].key = vault[routes[i].account] ?? "" }
     }
-    // One service for everything. A job it doesn't do keeps its service if that has a key, or takes a companion.
     func adopt(_ provider: Provider) {
         for i in 0...2 {
             if provider.supports(routes[i].channel) { choose(i, provider) }
             else if routes[i].key.isEmpty { choose(i, Provider.groups[0].contains(provider) ? .volc : .eleven) }
         }
+    }
+    func editEndpoint(_ i: Int, _ value: String) {
+        let route = routes[i]
+        guard route.endpoint != value else { return }
+        if route.provider != .custom {
+            choose(i, .custom, format: route.wire)
+            routes[i].model = route.model
+            routes[i].voice = route.voice
+        }
+        move(i, to: value)
     }
     func move(_ i: Int, to address: String) {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)

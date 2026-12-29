@@ -6,19 +6,19 @@ import os
 struct Line {
     let socket: URLSessionWebSocketTask
     let name: String
-    let tagged: Bool
+    let route: Route
     var lost: Issue { .service(name + "没有接通") }
 
     init(_ route: Route) throws {
         name = route.provider.lead + (route.channel == .talk ? "" : route.channel.name)
-        tagged = route.provider == .ali
+        self.route = route
         socket = Gateway.session.webSocketTask(with: try route.socket())
         socket.resume()
     }
     func close() { socket.cancel(with: .goingAway, reason: nil) }
     func send(_ row: Gateway.JSON) async throws {
         var row = row
-        if tagged { row["event_id"] = UUID().uuidString }
+        if [.qwenASR,.qwenTTS,.omni].contains(route.wire) { row["event_id"] = UUID().uuidString }
         try Task.checkCancellation()
         let text = String(decoding: try JSONSerialization.data(withJSONObject: row), as: UTF8.self)
         do { try await socket.send(.string(text)) } catch { throw Gateway.explain(error, socket, name: name) }
@@ -42,6 +42,54 @@ struct Line {
         while true {
             let row = try await receive()
             if row["type"] as? String == event || row["message_type"] as? String == event || row[event] != nil { return }
+        }
+    }
+    func configure(_ settings: Gateway.JSON) async throws {
+        try await wait(for: "session.created")
+        try await send(["type":"session.update","session":settings])
+        try await wait(for: "session.updated")
+    }
+    func startLive(_ instructions: String? = nil) async throws {
+        typealias JSON = Gateway.JSON
+        var setup: JSON = ["model":"models/" + route.model,"generationConfig":["responseModalities":["TEXT"]],
+                           "realtimeInputConfig":["automaticActivityDetection":["disabled":true]],"inputAudioTranscription":JSON()]
+        if let instructions {
+            setup["systemInstruction"] = ["parts":[["text":instructions]]]
+            setup["generationConfig"] = ["responseModalities":["AUDIO"],
+                "speechConfig":["voiceConfig":["prebuiltVoiceConfig":["voiceName":route.voice]]]] as JSON
+            setup["outputAudioTranscription"] = JSON()
+        }
+        try await send(["setup":setup])
+        try await wait(for: "setupComplete")
+        try await send(["realtimeInput":["activityStart":JSON()]])
+    }
+    func upload(_ samples: Gateway.Samples, ended: OSAllocatedUnfairLock<Bool>? = nil) -> Task<Void, Never> {
+        Task {
+            do {
+                for await (pcm,last) in samples {
+                    try Task.checkCancellation()
+                    switch route.wire {
+                    case .live: try await send(["realtimeInput":["audio":["mimeType":"audio/pcm;rate=16000","data":pcm.base64EncodedString()]]])
+                    case .stt: try await socket.send(.data(pcm))
+                    case .scribe: try await send(["message_type":"input_audio_chunk","audio_base_64":pcm.base64EncodedString(),"commit":false,"sample_rate":16000])
+                    default: try await send(["type":"input_audio_buffer.append","audio":pcm.base64EncodedString()])
+                    }
+                    if last { break }
+                }
+                ended?.withLock { $0 = true }
+                switch route.wire {
+                case .live: try await send(["realtimeInput":["activityEnd":Gateway.JSON()]])
+                case .stt: try await send(["type":"audio.done"])
+                case .scribe: try await send(["message_type":"input_audio_chunk","audio_base_64":"","commit":true,"sample_rate":16000])
+                default:
+                    try await send(["type":"input_audio_buffer.commit"])
+                    if route.channel == .talk { try await send(["type":"response.create"]) }
+                    if route.wire == .qwenASR { try await send(["type":"session.finish"]) }
+                }
+                if route.channel == .talk { return }
+                try await Task.sleep(for:.seconds(6))
+            } catch {}
+            close()
         }
     }
 }
@@ -88,62 +136,31 @@ extension Gateway {
 
     // Streaming dictation. Every service takes audio on a socket and sends text back. Only the words differ.
     static func dictate(_ route: Route, _ input: Samples, update: @escaping @MainActor (Speech.Transcript) -> Void) async throws -> String {
-        let line = try Line(route), service = route.provider
+        let line = try Line(route), service = route.wire
         defer { line.close() }
         func show(_ text: String, stable: String = "") async { await update(.init(text: text, final: false, stable: stable)) }
         return try await withTaskCancellationHandler {
             switch service {
-            case .ali:
-                try await line.wait(for: "session.created")
-                try await line.send(["type":"session.update","session":["input_audio_format":"pcm","sample_rate":16000,"turn_detection":NSNull()] as JSON])
-                try await line.wait(for: "session.updated")
-            case .ai:
+            case .qwenASR:
+                try await line.configure(["input_audio_format":"pcm","sample_rate":16000,"turn_detection":NSNull()])
+            case .realtime:
                 var hearing: JSON = ["model":route.model]
                 if route.preset { hearing["delay"] = "low" }
                 let mic: JSON = ["format":["type":"audio/pcm","rate":route.rate] as JSON,"transcription":hearing,"turn_detection":NSNull()]
-                try await line.wait(for: "session.created")
-                try await line.send(["type":"session.update","session":["type":"transcription","audio":["input":mic]] as JSON])
-                try await line.wait(for: "session.updated")
-            case .gemini:
-                try await line.send(["setup":["model":"models/" + route.model,"generationConfig":["responseModalities":["TEXT"]],
-                    "realtimeInputConfig":["automaticActivityDetection":["disabled":true]],"inputAudioTranscription":JSON()] as JSON])
-                try await line.wait(for: "setupComplete")
-                try await line.send(["realtimeInput":["activityStart":JSON()]])
-            case .grok: try await line.wait(for: "transcript.created")
+                try await line.configure(["type":"transcription","audio":["input":mic]])
+            case .live: try await line.startLive()
+            case .stt: try await line.wait(for: "transcript.created")
             default: try await line.wait(for: "session_started")
             }
             let ended = OSAllocatedUnfairLock(initialState: false)
-            let sender = Task {
-                do {
-                    for await (pcm,last) in input {
-                        let audio = pcm.base64EncodedString()
-                        switch service {
-                        case .gemini: try await line.send(["realtimeInput":["audio":["mimeType":"audio/pcm;rate=16000","data":audio]]])
-                        case .grok: try await line.socket.send(.data(pcm))
-                        case .eleven: try await line.send(["message_type":"input_audio_chunk","audio_base_64":audio,"commit":false,"sample_rate":16000])
-                        default: try await line.send(["type":"input_audio_buffer.append","audio":audio])
-                        }
-                        if last { break }
-                    }
-                    ended.withLock { $0 = true }
-                    switch service {
-                    case .gemini: try await line.send(["realtimeInput":["activityEnd":JSON()]])
-                    case .grok: try await line.send(["type":"audio.done"])
-                    case .eleven: try await line.send(["message_type":"input_audio_chunk","audio_base_64":"","commit":true,"sample_rate":16000])
-                    default: try await line.send(["type":"input_audio_buffer.commit"])
-                    }
-                    if service == .ali { try await line.send(["type":"session.finish"]) }
-                    try await Task.sleep(for:.seconds(6))
-                } catch {}
-                line.close()
-            }
+            let sender = line.upload(input, ended: ended)
             defer { sender.cancel() }
             var text = "", settled = ""
             while true {
                 let row: JSON
                 do { row = try await line.receive() } catch {
                     try Task.checkCancellation()
-                    if service == .gemini, !text.isEmpty, ended.withLock({ $0 }) { return text }
+                    if service == .live, !text.isEmpty, ended.withLock({ $0 }) { return text }
                     throw error
                 }
                 let words = row["text"] as? String ?? ""
@@ -179,21 +196,21 @@ extension Gateway {
 
     static func read(_ text: String, route: Route, output: @escaping @MainActor (Data) -> Void) async throws {
         try route.validate()
-        let service = route.provider, broken = Issue.hint("朗读中断了")
-        if service == .ali || service == .ai { return try await recite(text, route, output) }
+        let service = route.wire, broken = Issue.hint("朗读中断了")
+        if service == .qwenTTS || service == .realtime { return try await recite(text, route, output) }
         var req: URLRequest
         let body: JSON
         switch service {
-        case .volc:
-            req = voiceRequest("https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse", resource: route.model, key: route.key)
+        case .sse:
+            req = voiceRequest(route.endpoint, resource: route.model, key: route.key)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             body = ["req_params":["text":text,"speaker":route.voice,"audio_params":["format":"pcm","sample_rate":24000] as JSON] as JSON]
-        case .gemini:
+        case .interactions:
             req = try route.request("interactions")
             body = ["model":route.model,"input":text,"stream":true,"store":false,"response_format":["type":"audio"],
                     "generation_config":["speech_config":[["voice":route.voice]]]]
-        case .grok:
+        case .tts:
             req = try route.request("tts")
             body = ["text":text,"voice_id":route.voice,"language":"auto","output_format":["codec":"pcm","sample_rate":24000] as JSON]
         case .eleven:
@@ -202,12 +219,12 @@ extension Gateway {
             body = ["text":text,"model_id":route.model]
         default:
             req = try route.request("audio/speech")
-            body = ["model":route.model,"input":text,"voice":route.voice,"response_format":service == .custom ? "wav" : "pcm"]
+            body = ["model":route.model,"input":text,"voice":route.voice,"response_format":service == .wav ? "wav" : "pcm"]
         }
         req.httpBody = try JSONSerialization.data(withJSONObject:body)
         let (bytes,response) = try await session.bytes(for:req)
-        try check(response, name:service.lead + "朗读")
-        if service == .volc {
+        try check(response, name:route.provider.lead + "朗读")
+        if service == .sse {
             for try await line in bytes.lines {
                 switch try Speech.tts(line) {
                 case .audio(let pcm): await output(pcm)
@@ -217,7 +234,7 @@ extension Gateway {
             }
             throw broken
         }
-        if service == .gemini {
+        if service == .interactions {
             var played = false
             for try await line in bytes.lines where line.hasPrefix("data:") {
                 guard let row = try? JSONSerialization.jsonObject(with:Data(line.dropFirst(5).utf8)) as? JSON,
@@ -233,25 +250,23 @@ extension Gateway {
         var audio = Data()
         for try await byte in bytes {
             audio.append(byte)
-            if service != .custom && audio.count == 4800 { await output(audio); audio.removeAll(keepingCapacity:true) }
+            if service != .wav && audio.count == 4800 { await output(audio); audio.removeAll(keepingCapacity:true) }
         }
         if audio.count > 1 { await output(audio) }
     }
 
     // Reading aloud over a socket. OpenAI's speech endpoint closes on 2027-01-06, and a realtime session replaces it.
     private static func recite(_ text: String, _ route: Route, _ output: @escaping @MainActor (Data) -> Void) async throws {
-        let line = try Line(route), ai = route.provider == .ai
+        let line = try Line(route), ai = route.wire == .realtime
         defer { line.close() }
         try await withTaskCancellationHandler {
             let timeout = Task { try await Task.sleep(for:.seconds(45)); line.close() }
             defer { timeout.cancel() }
-            try await line.wait(for: "session.created")
             let settings: JSON = ai
                 ? ["type":"realtime","output_modalities":["audio"],"instructions":"你是朗读器。逐字读出收到的文字，不回答，不增减。",
                    "audio":["output":["voice":route.voice,"format":["type":"audio/pcm","rate":24000] as JSON] as JSON]]
                 : ["mode":"commit","voice":route.voice,"response_format":"pcm","sample_rate":24000]
-            try await line.send(["type":"session.update","session":settings])
-            try await line.wait(for: "session.updated")
+            try await line.configure(settings)
             if ai {
                 try await line.send(["type":"conversation.item.create","item":["type":"message","role":"user","content":[["type":"input_text","text":text]]] as JSON])
                 try await line.send(["type":"response.create"])

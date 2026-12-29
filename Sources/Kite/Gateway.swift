@@ -40,9 +40,9 @@ enum Gateway {
     typealias Samples = AsyncStream<(Data, Bool)>
     static func listen(route: Route, input: Samples, update: @escaping @MainActor (Speech.Transcript) -> Void) async throws -> String {
         try route.validate()
-        guard route.provider.streaming else { return try await transcribe(route, input) }
-        guard route.provider == .volc else { return try await dictate(route, input, update: update) }
-        var req = voiceRequest("wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+        guard route.wire.streaming else { return try await transcribe(route, input) }
+        guard route.wire == .sauc else { return try await dictate(route, input, update: update) }
+        var req = voiceRequest(route.endpoint,
                                resource: route.model, key: route.key)
         req.setValue(UUID().uuidString, forHTTPHeaderField: "X-Api-Connect-Id")
         req.setValue("-1", forHTTPHeaderField: "X-Api-Sequence")
@@ -156,6 +156,7 @@ enum Gateway {
             var parts: [JSON] = [["text":prompt]]
             if let jpeg { parts.append(["inlineData":["mimeType":"image/jpeg","data":jpeg]]) }
             body = ["systemInstruction":["parts":[["text":rules]]],"contents":[["role":"user","parts":parts] as JSON]]
+        default: throw Issue.service("请选择推理格式")
         }
         // One small step at a time, so each service thinks as little as it allows.
         switch route.provider {
@@ -172,7 +173,7 @@ enum Gateway {
         request.httpBody = try JSONSerialization.data(withJSONObject:body)
         let (data,response) = try await session.data(for:request)
         try check(response,name:route.provider.lead)
-        guard let row = try JSONSerialization.jsonObject(with:data) as? JSON else { throw Issue.service("思考服务的返回格式不对") }
+        guard let row = try JSONSerialization.jsonObject(with:data) as? JSON else { throw Issue.service("推理服务的返回格式不对") }
         return try decodeDecision(route.wire,row)
     }
 
@@ -187,6 +188,7 @@ enum Gateway {
         case .generate:
             let content = (row["candidates"] as? [JSON])?.first?["content"] as? JSON
             parts = content?["parts"] as? [JSON]
+        default: throw Issue.service("请选择推理格式")
         }
         let text = parts?.filter { $0["thought"] as? Bool != true }.compactMap { $0["text"] as? String }.joined()
         return try Proposal.parse(text ?? "")

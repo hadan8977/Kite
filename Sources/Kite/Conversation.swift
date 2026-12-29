@@ -7,7 +7,7 @@ extension Gateway {
 
     static func converse(_ route: Route, samples: Samples, context: String,
                          deliver: @escaping @MainActor (Chunk) throws -> Void) async throws {
-        let line = try Line(route), service = route.provider, gemini = service == .gemini
+        let line = try Line(route), service = route.wire, gemini = service == .live
         defer { line.close() }
         let rules = "你是 Kite，简短自然地用中文回答。只能语音问答，无法查看或操作桌面。操作请求请提示键入指令。用户要求停止时不要继续。"
         let instructions = rules + (context.isEmpty ? "" : "\n上一轮问答，仅供参考：\n" + context)
@@ -15,18 +15,10 @@ extension Gateway {
             let timeout = Task { try await Task.sleep(for:.seconds(65)); line.close() }
             defer { timeout.cancel() }
             if gemini {
-                let config: JSON = ["responseModalities":["AUDIO"],
-                    "speechConfig":["voiceConfig":["prebuiltVoiceConfig":["voiceName":route.voice]]]]
-                let setup: JSON = ["model":"models/" + route.model,"generationConfig":config,
-                    "systemInstruction":["parts":[["text":instructions]]],
-                    "realtimeInputConfig":["automaticActivityDetection":["disabled":true]],
-                    "inputAudioTranscription":JSON(),"outputAudioTranscription":JSON()]
-                try await line.send(["setup":setup])
-                try await line.wait(for: "setupComplete")
-                try await line.send(["realtimeInput":["activityStart":JSON()]])
+                try await line.startLive(instructions)
             } else {
                 var settings: JSON = ["instructions":instructions]
-                if service == .ali {
+                if service == .omni {
                     settings["voice"] = route.voice
                     settings["modalities"] = ["text","audio"]
                     settings["audio"] = ["input":["format":["type":"pcm","sample_rate":16000] as JSON],
@@ -49,25 +41,9 @@ extension Gateway {
                     }
                     settings["audio"] = ["input":mic,"output":speaker]
                 }
-                try await line.wait(for: "session.created")
-                try await line.send(["type":"session.update","session":settings])
-                try await line.wait(for: "session.updated")
+                try await line.configure(settings)
             }
-            let sender = Task {
-                do {
-                    for await (pcm,last) in samples {
-                        let data = pcm.base64EncodedString()
-                        if gemini { try await line.send(["realtimeInput":["audio":["mimeType":"audio/pcm;rate=16000","data":data]]]) }
-                        else { try await line.send(["type":"input_audio_buffer.append","audio":data]) }
-                        if last { break }
-                    }
-                    if gemini { try await line.send(["realtimeInput":["activityEnd":JSON()]]) }
-                    else {
-                        try await line.send(["type":"input_audio_buffer.commit"])
-                        try await line.send(["type":"response.create"])
-                    }
-                } catch { line.close() }
-            }
+            let sender = line.upload(samples)
             defer { sender.cancel() }
             var input = "", answer = "", played = false
             while true {

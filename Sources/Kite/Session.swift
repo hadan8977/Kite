@@ -209,7 +209,7 @@ import os
                 connecting = false
                 layout()
                 if busy { flash("还没有语音服务") }
-                else { openSettings(.service) }
+                else { servicePage = settings.microphone.channel; openSettings(.service) }
                 return
             }
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
@@ -338,7 +338,7 @@ import os
                 guard let self, self.turn == id else { throw CancellationError() }
                 if case .heard(let request) = part {
                     self.transcript = request
-                    if self.settings.microphone.provider == .gemini && self.phase != .reading { return }
+                    if self.settings.microphone.wire == .live && self.phase != .reading { return }
                     guard Command.stop(request) else { return }
                     self.stop()
                     throw CancellationError()
@@ -427,7 +427,7 @@ import os
                 var playbackError: Error?
                 try await Gateway.read(String(part), route: settings.tts) { [weak self] bytes in
                     guard let self, self.turn == id, playbackError == nil else { return }
-                    do { try self.sound.enqueue(bytes, file: self.settings.tts.provider == .custom) } catch { playbackError = error }
+                    do { try self.sound.enqueue(bytes, file: self.settings.tts.wire == .wav) } catch { playbackError = error }
                 }
                 try Task.checkCancellation()
                 if let playbackError { throw playbackError }

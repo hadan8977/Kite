@@ -11,7 +11,7 @@ extension App {
                 r.key = "fixture-secret"
                 try! r.validate()
                 precondition(!String(decoding:try! JSONEncoder().encode(r),as:UTF8.self).contains(r.key))
-                if c == .talk || c == .listen && provider.streaming && provider != .volc { precondition((try! r.socket()).url?.host == r.host) }
+                if r.wire.socket && r.wire != .sauc { precondition((try! r.socket()).url?.host == r.host) }
                 else if c == .decide || provider != .volc { precondition((try! r.request("example")).url?.host == r.host) }
             }
         }
@@ -20,7 +20,7 @@ extension App {
         precondition(upgrade.removed == [.listen, .decide, .talk])
         precondition(upgrade.routes[0].host == "api.groq.com" && upgrade.routes[0].model == "whisper-large-v3-turbo")
         precondition(upgrade.routes[1].address == "https://api.minimax.cn/anthropic/v1" && upgrade.routes[1].wire == .messages)
-        precondition(upgrade.routes[2].voice == "kept")
+        precondition(upgrade.routes[2].voice == "kept" && upgrade.routes[2].wire == .sse)
         let keys = Preferences()
         keys.setKey(0, "first")
         keys.choose(2, .ali)
@@ -31,7 +31,10 @@ extension App {
         keys.setKey(2, "")
         keys.choose(0, .volc)
         precondition(keys.asr.key.isEmpty)
-        keys.choose(1, .custom)
+        keys.choose(1, .deep)
+        keys.setKey(1, "template-only")
+        keys.editEndpoint(1, "https://manual.example/v1")
+        precondition(keys.brain.provider == .custom && keys.brain.wire == .chat && keys.brain.key.isEmpty)
         keys.move(1, to: "https://one.example")
         keys.setKey(1, "only-one")
         keys.move(1, to: "https://two.example")
@@ -119,9 +122,11 @@ extension App {
         await preview("settings-general-dark", SettingsView.size, dark: true, SettingsView(s: s, page: .general))
         await preview("settings-history", SettingsView.size, SettingsView(s: s, page: .history))
         await preview("settings-service", SettingsView.size, SettingsView(s: s, page: .service))
+        for lane in [Channel.listen,.speak,.talk] {
+            await preview("settings-\(lane.index)", SettingsView.size, SettingsView(s: s, page: .service, lane: lane))
+        }
         s.settings.setKey(0, "fixture-secret")
-        s.settings.choose(1, .custom)
-        s.settings.routes[1].wire = .messages
+        s.settings.choose(1, .custom, format: .messages)
         s.settings.move(1, to: "https://api.anthropic.com/v1")
         s.settings.routes[1].model = "claude-opus-5-6"
         await preview("settings-custom", SettingsView.size, SettingsView(s: s, page: .service))

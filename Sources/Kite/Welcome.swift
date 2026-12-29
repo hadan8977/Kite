@@ -11,9 +11,6 @@ struct Welcome: View {
     var finish: () -> Void
     @State private var flap = -16.0
     @Environment(\.accessibilityReduceMotion) private var reduced
-    // Domestic on the left, international on the right.
-    private let choices: [Provider] = [.volc, .ai, .ali, .gemini, .deep, .claude, .kimi, .grok]
-
     private func next() {
         if tour.step == 2 { finish() } else { withAnimation(reduced ? nil : .spring(duration: 0.4)) { tour.step += 1 } }
     }
@@ -46,20 +43,11 @@ struct Welcome: View {
 
     private var service: some View {
         VStack(spacing: 0) {
-            title("接入服务")
-            LazyVGrid(columns: [GridItem(spacing: 8), GridItem()], spacing: 8) {
-                ForEach(choices, id: \.self) { provider in
-                    let chosen = p.brain.provider == provider, shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    Button { p.adopt(provider) } label: {
-                        Text(provider.name).font(.entry).fontWeight(chosen ? .semibold : .regular)
-                            .frame(maxWidth: .infinity).frame(height: 44)
-                            .background(.primary.opacity(chosen ? 0.08 : 0.04), in: shape)
-                            .overlay { shape.strokeBorder(.primary.opacity(chosen ? 0.8 : 0), lineWidth: 1.5) }
-                            .contentShape(shape)
-                    }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
-                }
-            }.padding(.horizontal, 20).padding(.top, 20)
-            Form { ForEach(p.keyed([1, 0]), id: \.self) { KeyRow(p: p, lane: $0) } }
+            HStack {
+                title("接入服务")
+                Templates(lane: .decide, apply: p.adopt).padding(.top, 48).padding(.trailing, 24)
+            }
+            Form { ServiceForm(p: p, lane: .decide, setup: true) }
         }
     }
     private var access: some View {
@@ -78,7 +66,7 @@ struct Welcome: View {
                 default: access.transition(.blurReplace)
                 }
             }
-            .formStyle(.grouped).scrollContentBackground(.hidden).scrollDisabled(true)
+            .formStyle(.grouped).scrollContentBackground(.hidden).scrollDisabled(tour.step != 1)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack(spacing: 7) {
                 ForEach(0..<3) { Circle().fill(.primary.opacity($0 == tour.step ? 0.8 : 0.16)).frame(width: 6, height: 6) }

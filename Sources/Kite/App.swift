@@ -235,8 +235,9 @@ final class Host: NSHostingView<Bar> {
     func settingsWindow(_ page: Session.Page) -> NSWindow {
         let tabs = NSTabViewController()
         tabs.tabStyle = .toolbar
+        let lane: Channel = page == .service ? session.servicePage : .decide
         for page in Session.Page.allCases {
-            let view = NSHostingController(rootView: SettingsView(s: session, page: page))
+            let view = NSHostingController(rootView: SettingsView(s: session, page: page, lane: lane))
             view.title = page.rawValue
             let tab = NSTabViewItem(viewController: view)
             tab.image = NSImage(systemSymbolName: page.symbol, accessibilityDescription: nil)
