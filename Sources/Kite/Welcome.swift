@@ -73,7 +73,7 @@ struct Welcome: View {
         VStack(spacing: 0) {
             title("Grant access")
             Form {
-                Section { Toggle("Screen awareness", isOn: $p.vision) }
+                Section { SightRow(p: p) }
                 Section { AccessRows() }
             }
         }

@@ -32,20 +32,38 @@ import os
         didSet { if !previewing { UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: "history") } }
     }
     @Published var connecting = false; @Published var notice = ""
-    @Published var doing = ""; @Published var recovery: Remedy?
+    @Published var doing = "" { didSet { lull?.cancel() } }
+    @Published var recovery: Remedy?
     @Published var recorder = Recorder.idle
     @Published var shortcut: Shortcut? = .standard
     @Published var stopShortcut = String(localized: "Esc")
     private var steps = [(text: String, opened: String?)](), submitted = "", restore = ""
     private var dismissNotice: Task<Void, Never>?
     var composing: () -> Bool = { false }
-    @Published var phase: Phase = .idle { didSet { sound.protectTurn(busy); syncScreen() } }
+    @Published var phase: Phase = .idle { didSet { sound.protectTurn(busy); syncScreen(); if busy && !compact { banner = true } } }
     @Published var live = false { didSet { syncScreen() } }
-    @Published var compact = true; @Published var flipped = false
+    @Published var compact = true { didSet { banner = busy && !compact; typed = .now; if compact { lent = false } } }
+    // What Kite is at, on show while the user types. Once there it stays until the field closes, so nothing moves under their hands.
+    @Published private(set) var banner = false
+    @Published var flipped = false
     @Published var shift: CGFloat = 0; @Published var lean: CGFloat = 0
-    @Published var caption = ""; @Published var transcript = ""
-    let meter = Meter(), voice = Meter()
-    @Published var draft = ""; @Published var pending = ""
+    // What Kite says. The sheet keeps the last words while it fades.
+    @Published var caption = "" {
+        didSet {
+            guard caption != oldValue else { return }
+            told = .now; leaving?.cancel(); leaving = nil
+            if caption.isEmpty { about = nil } else { script.set(caption) }
+        }
+    }
+    private var told = ContinuousClock.now
+    @Published var transcript = ""
+    let meter = Meter(), voice = Meter(), grace = Meter(), script = Script()
+    // The place on the screen the words are about, and how tall they are.
+    private(set) var about: CGPoint?
+    var tall: CGFloat = 20
+    @Published var draft = "" { didSet { typed = .now } }
+    private var typed = ContinuousClock.now
+    @Published var pending = ""
     var busy: Bool { phase != .idle && phase != .failed }
     private var vision: Bool { settings.vision && Access.screen.granted }
     let screen = Screen()
@@ -55,14 +73,15 @@ import os
     @Published var drawing: Drawing?
     var endInk: () -> Void = {}
     var layout: () -> Void = {}
-    var releaseKeyboard: () -> Bool = { false }
+    var releaseKeyboard: () -> Bool = { false }, takeKeyboard: () async -> Void = {}, typing: () -> Bool = { false }
     var openSettings: (Page) -> Void = { _ in }
     private let sound = Sound()
     private var work: Task<Void, Never>?, ear: Task<Void, Never>?, reader: Task<Void, Never>?, look: Task<Void, Never>?
     private var approval: CheckedContinuation<Bool, Never>?
     private var turn = 0, micID = 0
     private var hands = false { didSet { if !hands { Desktop.showHand(nil) } } }
-    private var granted = "", doomed = [String](), firstLine = false
+    // What the last yes was given to, and the deeds in it.
+    private var granted = "", deeds = Set<Int>(), doomed = [String](), firstLine = false
     // What the hands were at when the user began to talk.
     var prior: Phase?
     private var held: Bool { prior != nil }
@@ -91,7 +110,7 @@ import os
 You are Kite. You live on the user's Mac, see the whole screen, and use the mouse and keyboard. The user speaks or types; you do it, and you are good company.
 
 Every line is > and one of the verbs below, and runs the moment it is written:
-> say words    The user hears only what is written like this; anything else only you can see. Answers, results and news of what you are watching all go here. The way people talk, conclusion first, three sentences at most, more when asked. No commentary while you work, one sentence with the result when done
+> say words    The user hears and reads only what is written like this; anything else only you can see. It is a caption, not a letter: one short sentence with the thing they want to know, and a second only if they would act differently without it. The rest when they ask for it, or ask for detail. What they can see for themselves needs no words, and work in progress never does: the bar shows what you are at, and what you filled in or changed is there to be seen. > say @x y words puts them beside the thing they are about
 > open app name, URL, file or folder    A path is surest
 > read ~/folder/a.txt    Reads a file directly: text, PDF, Word, pictures (a picture is attached to your next turn). A folder lists what is in it. Reading beats opening things one by one; write many lines at once
 > save ~/folder/list.txt    Writes a whole file, web pages and code too. The content starts on the next line exactly as it should be, then a line of its own: > end. An existing file must be read first, and you write its full new text. No place given: the folder open in front, else the desktop
@@ -103,8 +122,8 @@ Every line is > and one of the verbs below, and runs the moment it is written:
 > type text    Types at the cursor, \n for a new line
 > key cmd+f    Any combination
 > point x y note    Only shows the user where. ring, box and underline mark an area, arrow draws one: x y x2 y2 note. For comparisons mark each item with a short label. Up to six marks stay together, with only one pointer
-> ask what you are about to do    Before sending, publishing, deleting, paying or submitting, and only then go on. Not before rm, and never for what can be taken back, such as a new name. One short question for the act itself, then the particulars. First check recipient, content, attachments and every tick. When a decision is left to the user, say what it would really do, not what the button calls it
-> wait 5 for what    The last line of a turn. You are called as soon as the screen changes, or after that many seconds, 120 at most. When asked to keep watch, say yes once and wait, again and again until it is over. Speak again only when the very thing they asked about has happened. Nothing yet, or it was about something or someone else: just wait, without a word about it
+> ask what you are about to do    Before sending, publishing, deleting, paying or submitting, and only then go on. Not before rm, and never for opening, searching, choosing, playing or anything else that can be taken back. One short question for the act itself, then the particulars. First check recipient, content, attachments and every tick. When a decision is left to the user, say what it would really do, not what the button calls it
+> wait 5 for what    The last line of a turn. You are called as soon as the screen changes, or after that many seconds, 120 at most. When asked to keep watch, wait at once, again and again until it is over, without a word: the bar shows that you are watching. Speak only when the very thing they asked about has happened. Nothing yet, or it was about something or someone else: just wait, without a word about it
 > think    For lunar dates, counting days and weekdays, splitting bills, comparing documents, judging who is right, finding the rule behind examples: write only this line, and your next turn comes with time to think. That thinking is not kept, so begin that turn with > note and what you found: the rule, tried on every example, or the verdict on each item. The conclusion comes from those notes. What you can see at a glance, answer at once
 > note text    Numbers, lists and original names you will need later; once the screen has moved on they are gone, so note the rows that stand out before you leave a table. Also a choice you made and why, such as counting two identical receipts once
 > remember text    Standing rules and habits of the user, kept across restarts. forget removes one. What the user wants on record goes into the list or notes they have open, not here
@@ -120,6 +139,9 @@ Options that appear only after a click need no new picture, just the name, so se
 > click 412 300 Category
 > click Returns
 > click 640 300 Urgent
+When it is over, this is all there is to say:
+> say Filled in, not submitted. Should I tick the child’s meal?
+> done
 
 See what is there, then take the shortest way. Write the steps you are sure of in one go. Stop only where the next step depends on what happens, or things will have moved. After your actions you get the results and a new picture. A turn without actions ends the task, so never say you will do something and leave it at that: do it, or write > think.
 Do not work through folders with the mouse: read the folder, read what matters in one go (pictures too), then write mv, for new names as well, rm and save. Click only what exists only on the screen, never reload a page you have filled in, and leave Terminal alone unless asked. In Finder, double opens, space previews, cmd+shift+n makes a folder and takes its name, return renames, cmd+c then option+cmd+v moves. If something had no effect, try another way; never the same action a third time. It is done when everything asked for is there and agrees with what it was made from: check against the originals, not against your notes. What the user said not to do yet is theirs.
@@ -153,12 +175,13 @@ Looking for something or comparing versions, open every candidate and judge by i
         if history.count > 12 { history.removeLast() }
         submitted = ""
     }
-    private func show(_ next: Phase) { if held { prior = next } else { phase = next }; layout() }
+    private func show(_ next: Phase) { if held { prior = next } else { phase = next }; if next == .acting { outdate() }; layout() }
     private func finish() {
-        record(caption.isEmpty ? String(localized: "Done") : caption); measure("finished")
+        let said = result.isEmpty ? caption : result
+        record(said.isEmpty ? String(localized: "Done") : said); measure("finished")
         if caption.isEmpty && steps.count > 1 { flash("Done") }
-        goals = []; unproven = nil; screen.pinned = nil; keep()
-        hands = false; doing = ""; work = nil; steps = []
+        goals = []; reply = ""; result = ""; screen.pinned = nil; keep()
+        hands = false; doing = ""; work = nil; steps = []; takeBack()
         if !held { transcript = "" }
         show(reader == nil ? .idle : .reading)
     }
@@ -174,17 +197,19 @@ Looking for something or comparing versions, open every candidate and judge by i
         if phase == .failed { phase = .idle; if !draft.isEmpty { compact = false } }
         caption = ""; recovery = nil; clearMarker(); layout()
     }
+    // What the user can do about a failure. Words still in the field are only worth a button when it is closed.
+    var remedy: Remedy? { phase != .failed || recovery == .edit && !(compact && hasDraft) ? nil : recovery }
 
-    func reset(_ result: LocalizedStringResource = "Interrupted") {
+    func reset(_ outcome: LocalizedStringResource = "Interrupted") {
         // Commit the interrupted stream before its successor reads memory.
-        record(String(localized: result)); seal(); saveAnswer(); turn += 1
+        record(String(localized: outcome)); seal(); saveAnswer(); turn += 1
         look?.cancel(); frames = []; work?.cancel(); work = nil; owed = false
         reader?.cancel(); reader = nil; queue.removeAll()
         if talk == nil { ear?.cancel(); ear = nil }
         prior = nil; resolve(false)
         sound.silence(); clearMarker(); dismissNotice?.cancel(); screen.pinned = nil
-        hands = false; firstLine = false; granted = ""; steps = []
-        doing = ""; transcript = ""; caption = ""; unproven = nil; notice = ""; recovery = nil; phase = .idle
+        hands = false; firstLine = false; granted = ""; steps = []; takeBack()
+        doing = ""; transcript = ""; caption = ""; reply = ""; result = ""; notice = ""; recovery = nil; phase = .idle
         Desktop.reset()
     }
     func stop(_ message: LocalizedStringResource = "Stopped") {
@@ -195,20 +220,79 @@ Looking for something or comparing versions, open every candidate and judge by i
     }
     private func resolve(_ yes: Bool) { approval?.resume(returning: yes); approval = nil; pending = "" }
     func allow() { if approval != nil { resolve(true); show(.acting) } }
-    private func consent(_ label: String) async throws {
+    // A nod is enough for what can be taken back or was asked for. Money, permissions and what no Trash keeps take a click.
+    private var firm = false
+    private func nod() { resume(); if firm { flash("Click Allow") } else { allow() } }
+    // Someone spoke up and was not understood. That may have been a no.
+    private var lapse: Task<Void, Never>?
+    private func linger() { lapse?.cancel(); lapse = nil; grace.level = 0 }
+    // What the user asked for in so many words is on show for three seconds and then goes ahead. The rest waits for a yes.
+    // The act is what the question opens with, the whole what a yes to it covers.
+    private func consent(_ label: String, to act: Set<Int>, whole: Set<Int>) async throws {
+        let asked = Action.asked(goals)
+        firm = !whole.isDisjoint(with: Action.grave)
+        let clear = !firm && !act.isEmpty && act.isSubset(of: asked)
+        deeds = clear ? whole.intersection(asked) : whole
+        if clear && settings.trusting { return }
+        pending = label
+        lapse = !clear ? nil : Task {
+            for left in (0...60).reversed() {
+                grace.level = Double(left) / 60
+                // Nobody is hurried while they speak up or type.
+                repeat { try? await Task.sleep(for: .milliseconds(50)) } while !Task.isCancelled && (held || hasDraft || composing())
+                if Task.isCancelled { return }
+            }
+            allow()
+        }
+        defer { linger() }
         let yes: Bool = await withCheckedContinuation { continuation in
-            approval = continuation; pending = label; show(.confirm)
+            approval = continuation; show(.confirm)
         }
         guard yes else { throw CancellationError() }
         try await waitForSpeech()
     }
-    // The user's hands come first. Kite waits until they rest, then looks again before it goes on.
+    // The user's hands come first, in the app Kite works in and in its own field. Kite waits until they rest, then looks again before it goes on.
     private func gaveWay() async throws -> Bool {
-        guard Desktop.touched != nil else { return false }
-        doing = String(localized: "Waiting for you"); show(.acting)
-        while let last = Desktop.touched, last.duration(to: .now) < .milliseconds(1200) { try await Task.sleep(for: .milliseconds(150)) }
+        var gave = false
+        func still() -> Bool {
+            if let last = Desktop.touched { return last.duration(to: .now) < .milliseconds(1200) }
+            return typing() && (composing() || typed.duration(to: .now) < .seconds(1))
+        }
+        while still() {
+            if !gave { gave = true; doing = String(localized: "Waiting for you"); show(.acting) }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard gave || Desktop.touched != nil else { return false }
         Desktop.touched = nil; granted = ""; doing = ""
         return true
+    }
+    // One keyboard cannot serve two. With the field open, the app Kite works in has it, or its menus would close at every step.
+    // The first key the user presses is caught and takes it back to the field.
+    private(set) var lent = false { didSet { if !lent && oldValue { Desktop.letGo() } } }
+    private var stepping = false
+    private func handle(_ a: Action, _ shot: Shot?) async throws -> String? {
+        if ![.save, .mv, .rm].contains(a.verb), lent || typing() {
+            if !lent { lent = Desktop.hold() }
+            // What the user types is only safe while it is caught.
+            if lent, typing(), !releaseKeyboard() { throw Issue.hint("Switch to the target app first") }
+        }
+        stepping = true; defer { stepping = false }
+        return try await Desktop.perform(a, shot, screen)
+    }
+    func takeBack() {
+        guard lent else { return }
+        typed = .now
+        Task {
+            while stepping { try? await Task.sleep(for: .milliseconds(20)) }
+            guard lent else { return }
+            await takeKeyboard(); typed = .now; lent = false
+        }
+    }
+    // The user has gone to another app. A draft waits for them, an empty field closes.
+    func leave() {
+        guard lent else { return }
+        lent = false
+        if !hasDraft { compact = true; layout() }
     }
     private func waitForSpeech() async throws {
         while held && !Task.isCancelled { if talk == nil { await ear?.value } else { try await Task.sleep(for: .milliseconds(30)) } }
@@ -239,22 +323,48 @@ Looking for something or comparing versions, open every candidate and judge by i
         reset(message); recovery = remedy; caption = String(localized: message); shelve("(Interrupted: \(caption))"); show(.failed)
     }
 
-    // The words before the last ones. What a check finds to say takes the place of what it checked.
-    private var unproven: String?
-    private func speak(_ line: String) { speak(line, fresh: false) }
-    private func speak(_ line: String, fresh: Bool) {
+    // One message at a time. The lines of one reply belong together, and the next reply takes their place.
+    private var reply = "", result = ""
+    private func speak(_ line: String) { speak(line, at: nil) }
+    // A line is on show while it is being written. It is read out and remembered once it is whole.
+    private func speak(_ line: String, at place: CGPoint?, whole: Bool = true) {
         // Talk has no bold type and no headings.
-        let line = line.replacing(#/\*\*|^#+ /#, with: "")
+        let line = line.replacing(#/\*\*|^#+ /#, with: ""), first = reply.isEmpty, text = first ? line : reply + "\n" + line
+        guard !line.isEmpty else { return }
+        // As long as it only says again what is on show, nothing moves.
+        if !caption.hasPrefix(text) { if first { about = place }; caption = text; layout() }
+        guard whole else { return }
+        reply = text
         // Said is said: a checked answer may come again word for word, and so may a question while waiting for the reply.
-        if caption == line || caption.hasSuffix("\n" + line) { unproven = nil; return }
-        if let before = unproven { caption = before; unproven = nil }
+        if result.components(separatedBy: "\n").contains(line) { return }
         // What an earlier step said and nobody has heard yet is old news.
-        if fresh { queue.removeAll() }
-        caption += (caption.isEmpty ? "" : "\n") + line; layout()
+        if first { queue.removeAll() }
         if talk != nil { queue.append(line); return }
         guard settings.readAloud, !settings.tts.key.isEmpty else { return }
         queue.append(line); read()
     }
+    private func endReply() {
+        guard !reply.isEmpty else { return }
+        if caption != reply { caption = reply; layout() }
+        result = reply; reply = ""
+    }
+    // Once the hands go on, what was said before is out of date. It stays long enough to be read, and leaves.
+    private var leaving: Task<Void, Never>?
+    private func outdate() {
+        // The next line starts afresh.
+        if !reply.isEmpty { result = reply; reply = "" }
+        guard !caption.isEmpty, leaving == nil else { return }
+        leaving = Task { [due = told + .milliseconds(1500 + 90 * caption.count)] in
+            try? await Task.sleep(until: due, clock: .continuous)
+            while reader != nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
+            if Task.isCancelled { return }
+            leaving = nil
+            if working { caption = ""; layout() }
+        }
+    }
+    // Between two quick steps the last one stays on show. Only a longer thought is called one.
+    private var lull: Task<Void, Never>?
+    private func ponder() { lull = Task { try? await Task.sleep(for: .seconds(1)); if !Task.isCancelled { doing = "" } } }
     // In a live conversation the voice on the line passes it on. Once it has, later news is read aloud.
     private func relay(more: Bool = false) async throws {
         guard let talk, !queue.isEmpty else { return }
@@ -334,7 +444,7 @@ Looking for something or comparing versions, open every candidate and judge by i
         // Nobody has asked for anything yet: then it only looks.
         guard !said.isEmpty, turn > 0, !busy, drawing == nil, !composing() else { return }
         memory.add(.user, note); memory.add(.kite, said.joined(separator: "\n")); keep()
-        caption = ""; said.forEach(speak)
+        said.forEach(speak); endReply(); result = ""
         if reader != nil { show(.reading) }
     }
 
@@ -401,6 +511,7 @@ Looking for something or comparing versions, open every candidate and judge by i
     private func listen(_ samples: Gateway.Samples, mac: MacDictation?) {
         if settings.conversation {
             let socket = Talk(settings.microphone)
+            socket.looking = { [weak self] in self.map { $0.settings.watch || $0.busy } ?? false }
             talk = socket; ear = Task { await conversation(socket, samples) }
             return
         }
@@ -440,7 +551,7 @@ Looking for something or comparing versions, open every candidate and judge by i
         if Command.stop(words) { accept(words) }
         // Half of what was said may be the wrong half.
         else if let missed {
-            if work != nil || reader != nil { resume(); flash("I didn’t catch that") }
+            if work != nil || reader != nil { linger(); resume(); flash("I didn’t catch that") }
             else { servicePage = .listen; fail(missed, turn) }
         } else { accept(heard.filter { !$0.isEmpty }.joined(separator: " ")) }
     }
@@ -454,7 +565,7 @@ Looking for something or comparing versions, open every candidate and judge by i
     private func accept(_ words: String) {
         if ["","噪音","噪声","noise","silence"].contains(Command.clean(words)) { resume(); return }
         if Command.stop(words) { endInk(); stop(); return }
-        if approval != nil && Command.allows(words, pending) { resume(); allow(); return }
+        if approval != nil && Command.allows(words, pending) { nod(); return }
         // A nod while Kite works or reads aloud needs no answer, unless it asked something.
         if Command.nods(words), work != nil && !goals.isEmpty || reader != nil && !caption.contains(#/[?？]/#) { resume(); return }
         meet()
@@ -501,7 +612,7 @@ Only act knows how the work stands: never say that something is done, found or b
             } catch {
                 guard live, talk === socket else { return }
                 guard (error as? URLError)?.code == .networkConnectionLost else { servicePage = .talk; fail(error, turn); return }
-                if work == nil { reset() } else { resume() }
+                if work == nil { reset() } else { linger(); resume() }
                 connecting = true; layout()
             }
         }
@@ -520,7 +631,7 @@ Only act knows how the work stands: never say that something is done, found or b
         case .hearing(let words): transcript = words; uttered = words
         case .heard(let words):
             endInk(); measure("asr-final")
-            if words.isEmpty { if work != nil { resume() } else if phase == .hearing { phase = .idle }; break }
+            if words.isEmpty { linger(); if work != nil { resume() } else if phase == .hearing { phase = .idle }; break }
             if approval != nil && !Command.allows(words, pending) { socket.drop(); reset(); phase = .hearing }
             if !taken { memory.add(.user, "User: " + words) }
             if Command.stop(words) { stop(); return }
@@ -528,7 +639,7 @@ Only act knows how the work stands: never say that something is done, found or b
             if taken, !goals.isEmpty { goals[goals.count - 1] = words }
             uttered = words
             if taken || submitted.isEmpty { submitted = words }
-            if approval != nil { resume(); allow(); return }
+            if approval != nil { nod(); return }
             if work != nil { resume() }
             transcript = words
         case .answer(let text):
@@ -548,7 +659,7 @@ Only act knows how the work stands: never say that something is done, found or b
             submitted = words; transcript = words; servicePage = .decide; show(.thinking)
             start { [self] id in
                 do { try await run(words) }
-                catch Issue.hint(let why) where turn == id { speak(String(localized: why)); try await relay() }
+                catch Issue.hint(let why) where turn == id { speak(String(localized: why)); endReply(); try await relay() }
                 guard turn == id else { return }
                 if try await socket.report("Done") { owed = true }
                 // Its last words are still to be spoken.
@@ -571,8 +682,8 @@ Only act knows how the work stands: never say that something is done, found or b
         var before: ContinuousClock.Instant?, last = "", scene = ""
         // Lines that are no actions.
         var words = [String]()
-        let spoken: String
-        init(_ spoken: String) { self.spoken = spoken }
+        // Said without being asked, and not shown until it is clear that no work follows.
+        var held: (text: String, at: CGPoint?)?
         // What was read from files. It goes to the model and never to the screen.
         var found = [String](), pictures = [Data]()
     }
@@ -607,10 +718,12 @@ Only act knows how the work stands: never say that something is done, found or b
         var open = !unasked && goals.count > 1 ? " (unfinished: " + goals.dropLast().joined(separator: "; ") + ". Unless cancelled, go on with it after answering this)\n" : ""
         var left = 300, ink = drawing
         while left > 0 {
+            // Someone who keeps watch goes on watching while they look.
+            if checking { doing = String(localized: "Checking") } else if previous.last?.verb != .wait { ponder() }
             show(.thinking)
             let r: Round
             let marks = ink; ink = nil
-            do { r = try await round(note: note, pictures: pictures, open: open, deep: checking || stuck >= 2 || previous.last?.verb == .think, early: early, drawing: marks) }
+            do { r = try await round(note: note, pictures: pictures, open: open, checking: checking, deep: checking || stuck >= 2 || previous.last?.verb == .think, early: early, drawing: marks) }
             catch is Refused {
                 try Task.checkCancellation()
                 refused += 1; memory.blind()
@@ -637,14 +750,18 @@ Only act knows how the work stands: never say that something is done, found or b
             previous = shared ? [] : r.actions; unchecked = unchecked || r.heavy
             if r.done || r.results.isEmpty && r.actions.allSatisfy({ $0.verb.marks || [.say, .remember, .forget].contains($0.verb) }) {
                 guard unchecked else {
+                    if !r.words.isEmpty && !(checking && r.done && !result.isEmpty) {
+                        if promised { r.words.forEach(speak); endReply(); try await relay(); return }
+                        promised = true; note = "The user reads only what comes after > say, so this has not reached them: “" + r.words.joined(separator: "\n") + "”. > say it, as short as a caption."; continue
+                    }
                     // "Let me look at the folder first" is no answer. It gets one more turn to do it.
                     guard !promised, let last = r.actions.last(where: { $0.verb == .say }), Command.promises(last.text) else { return }
                     promised = true; note = "You said what you would do, and nothing was done. Do it now. If there is nothing left to do, write only > done."; continue
                 }
                 note = "Check the new screen item by item: " + goals.joined(separator: "; ") + (goals.count > 1 ? ". A later change wins, what was called off stays undone, a question in between leaves the earlier work standing" : "")
                     + ". Anything missing, wrong or harmed: go on. All there: write only > done, and your last answer stands. If something in it is wrong or missing, > say the whole answer again as it should be, it replaces the last one, then > done."
-                    + (r.words.isEmpty ? caption.isEmpty ? " The user has heard nothing from you yet: > say the answer or the result." : "" : " This had no > say, so the user has not heard it: “" + r.words.joined(separator: " ") + "”")
-                unchecked = false; checking = true; unproven = r.spoken; continue
+                    + (r.words.isEmpty ? result.isEmpty ? " The user has heard nothing from you yet. If they asked for an answer, > say it." : "" : " This had no > say, so the user has not heard it: “" + r.words.joined(separator: " ") + "”")
+                unchecked = false; checking = true; continue
             }
             checking = false
             let made = r.failed ? r.actions.count - 1 : 0
@@ -653,7 +770,7 @@ Only act knows how the work stands: never say that something is done, found or b
         throw Issue.hint("This is taking a while. Keep going?")
     }
 
-    private func round(note: String? = nil, pictures: [Data]? = [], open: String = "", deep: Bool = false,
+    private func round(note: String? = nil, pictures: [Data]? = [], open: String = "", checking: Bool = false, deep: Bool = false,
                        early: Bool = false, drawing: Drawing? = nil) async throws -> Round {
         try Task.checkCancellation()
         if !vision { memory.forgetScreens() }
@@ -666,13 +783,15 @@ Only act knows how the work stands: never say that something is done, found or b
         if let pictures, !pictures.isEmpty { memory.add(.user, "Pictures:", images: pictures) }
         if let note { memory.add(.user, note, scene: (shot?.marks ?? "") + (note.hasPrefix("User: ") ? memory.sights : "") + open + words + (shot?.scene ?? ""), images: pictures == nil ? [] : screenshot) }
         measure("captured")
-        let r = Round(caption); writing = r; r.scene = (shot?.page ?? "") + (shot?.offers ?? "")
+        let r = Round(); writing = r; r.scene = (shot?.page ?? "") + (shot?.offers ?? "")
         defer { if writing === r { seal() } }
-        try await play(r, shot, deep: deep, early: early)
+        try await play(r, shot, heard: note?.hasPrefix("User: ") == true, deep: deep, early: early)
         try Task.checkCancellation()
+        if let held = r.held { speak(held.text, at: held.at) }
         // An empty reply is not a finished task, and one that is nothing but words can only be an answer.
         if r.taken.isEmpty && !early { r.results.append("You wrote nothing. Go on if it is not finished; if it is, > say the result.") }
-        if r.actions.isEmpty && (!r.done || unproven == nil || caption.isEmpty) { r.words.forEach(speak); r.words = [] }
+        if r.actions.isEmpty && (!r.done || !checking || result.isEmpty) && r.words.joined().count < 80 { r.words.forEach(speak); r.words = [] }
+        endReply()
         try await relay(more: r.hand)
         guard r.hand else { return r }
         try await screen.settle(.milliseconds(150), most: .milliseconds(900)); try Task.checkCancellation()
@@ -680,7 +799,7 @@ Only act knows how the work stands: never say that something is done, found or b
         return r
     }
     // Runs each line the moment it is complete, while the model is still writing the next.
-    private func play(_ r: Round, _ shot: Shot?, deep: Bool, early: Bool) async throws {
+    private func play(_ r: Round, _ shot: Shot?, heard: Bool, deep: Bool, early: Bool) async throws {
         var stream = Gateway.think(settings.brain, rules: instructions, memory: memory, deep: deep).makeAsyncIterator()
         var lines = Lines()
         let seen = screen.news
@@ -696,8 +815,15 @@ Only act knows how the work stands: never say that something is done, found or b
                 if early && action?.verb.harmless != true { continue }
                 if !early && action != nil { try await waitForSpeech() }
                 r.taken.append(action?.verb == .save ? line + "\n> end" : line)
-                guard let a = action else {
-                    if Action.marked(line) || line.contains(#/^<(\w+)[^>]*>.*<\/\1>$/#) {
+                // Words in front of more work are about the work, and the bar shows that.
+                if let held = r.held, ![.note, .remember, .forget].contains(action?.verb) {
+                    r.held = nil
+                    if let verb = action?.verb, !verb.marks, ![.say, .wait, .done, .ask].contains(verb) {
+                        r.found.append("Not shown, since you went on working: “" + held.text + "”. If it still matters at the end, say it then")
+                    } else { speak(held.text, at: held.at) }
+                }
+                guard var a = action else {
+                    if Action.marked(line) || line.contains(#/^<\/?\w+[^>]*>/#) {
                         r.results.append("Not understood: " + line + (line.contains(#/\d{4}/#) ? ". Coordinates run from 0 to 1000" : "")); return
                     }
                     // The paragraphs under a > say are part of it.
@@ -712,10 +838,11 @@ Only act knows how the work stands: never say that something is done, found or b
                     // The hands are free meanwhile: the user can work, and speak up about something else.
                     let count = a.text.prefix { $0.isNumber || $0 == "." }, name = a.text.dropFirst(count.count).trimmingCharacters(in: .whitespaces).replacing(#/^(for |等)\s*/#, with: "")
                     hands = false
-                    doing = name.isEmpty ? String(localized: "Waiting") : String(localized: "Waiting for \(name)")
+                    let long = Double(count) ?? 30 >= 20
+                    doing = name.isEmpty ? long ? String(localized: "Watching") : String(localized: "Waiting") : long ? String(localized: "Watching for \(name)") : String(localized: "Waiting for \(name)")
                     show(.thinking); try await relay(more: true)
                     try await screen.change(since: seen, after: patience, within: .seconds(min(120, max(1, Double(count) ?? 30))))
-                    patience = min(.seconds(4), max(.seconds(1), patience * 2)); doing = ""
+                    patience = min(.seconds(4), max(.seconds(1), patience * 2))
                     seal(); memory.stillWaiting(); return
                 // Moves need no thought. What does gets the next round with thinking switched on.
                 case .think: return
@@ -727,10 +854,11 @@ Only act knows how the work stands: never say that something is done, found or b
                     let text = await Files.desk.read(a.text)
                     r.found.append(a.text + ":\n" + text)
                 case .note: continue
-                case .say: speak(a.text, fresh: r.actions.count { $0.verb == .say } == 1)
+                case .say:
+                    if heard || !reply.isEmpty || a.text.count > 40 { speak(a.text, at: spot(a, shot)) } else { r.held = (a.text, spot(a, shot)) }
                 case .remember: if !notes.contains(a.text) { notes.append(a.text); notes = notes.suffix(40) }
                 case .forget: notes.removeAll { Command.alike($0, a.text) }
-                case .ask: try await consent(a.text); granted = a.text; r.results.append(Self.agreed)
+                case .ask: try await consent(a.text, to: Action.kinds(Self.parts(a.text).act), whole: Action.kinds(a.text)); granted = a.text; r.results.append(Self.agreed)
                 case _ where a.verb.marks:
                     if let shot, let guide = Guide(a, shot) { showMarker(guide, shot.display); steps.append((String(localized: "Marking \(a.text)"), nil)) }
                     else { r.results.append("The screen cannot be seen") }
@@ -743,7 +871,7 @@ Only act knows how the work stands: never say that something is done, found or b
                     doing = a.verb == .mv && a.text == "back" ? String(localized: "Putting back") : String(localized: verb[a.verb] ?? "") + ([.save,.mv,.rm].contains(a.verb) ? " " + (String(a.text.prefix(upTo: a.text.firstRange(of: a.verb != .save ? #/\s+(?=~?\/)/# : #/\s/#)?.lowerBound ?? a.text.endIndex)) as NSString).lastPathComponent : a.text.isEmpty || a.text.count > 24 || a.text.contains("\n") ? "" : " " + a.text)
                     show(.acting)
                     if let label {
-                        let kinds = Action.kinds(label), trusted = kinds == Action.kinds("允许") && goals.contains(where: Command.trusts)
+                        let kinds = Action.kinds(label)
                         // The user is asked about what is really there: the files named, or for the keys whatever is selected.
                         let files = a.verb == .rm ? await Files.desk.named(a.text) : []
                         let names = a.verb == .key && kinds == Action.kinds("删除") ? Desktop.selected() : files.map(\.lastPathComponent), stems = names.map { ($0 as NSString).deletingPathExtension }
@@ -754,20 +882,21 @@ Only act knows how the work stands: never say that something is done, found or b
                         }
                         doomed = []
                         // A yes holds for what it named. A yes to files in a folder is none to the folder.
-                        let agreed = !Action.kinds(granted).isDisjoint(with: kinds) && stems.allSatisfy(granted.contains) && !files.contains(where: \.hasDirectoryPath)
-                        if !trusted && !agreed && (a.verb != .rm || !files.isEmpty) {
+                        let agreed = !granted.isEmpty && !deeds.isDisjoint(with: kinds) && kinds.intersection(Action.grave).isSubset(of: deeds) && stems.allSatisfy(granted.contains) && !files.contains(where: \.hasDirectoryPath)
+                        if !agreed && (a.verb != .rm || !files.isEmpty) {
                             let what = ([label] + names.prefix(3)).joined(separator: " ") + (names.count > 3 ? " +\(names.count - 3)" : "")
-                            try await consent((files.first?.deletingLastPathComponent().lastPathComponent ?? shot?.app).map { what + " · " + $0 } ?? what)
+                            try await consent((files.first?.deletingLastPathComponent().lastPathComponent ?? shot?.app).map { what + " · " + $0 } ?? what, to: kinds, whole: kinds)
                         }
-                        if a.verb != .rm { granted = "" }
+                        // What goes is what was shown, whatever has come to be called that since.
+                        if a.verb == .rm { if !files.isEmpty { a.text = files.map(\.path).joined(separator: " ") } } else { granted = "" }
                     }
-                    if [.key,.type].contains(a.verb), !releaseKeyboard() { throw Issue.hint("Switch to the target app first") }
+                    if [.key,.type].contains(a.verb), !typing(), !releaseKeyboard() { throw Issue.hint("Switch to the target app first") }
                     if try await gaveWay() { r.failed = true; r.results.append(Desktop.moved); return }
                     if !hands { measure("first-action") }
                     hands = true; r.hand = true; patience = .zero
                     if !a.verb.harmless { r.heavy = true }
                     if ![.move,.save,.mv,.rm].contains(a.verb) { r.before = screen.changed; r.last = line }
-                    let reason = try await Desktop.perform(a, shot, screen)
+                    let reason = try await handle(a, shot)
                     try Task.checkCancellation()
                     if reason == nil { steps.append((doing, a.verb == .open ? Command.clean(a.text) : nil)) }
                     // The next line acts on what this one did. The whole burst is looked at once it is over.
@@ -776,12 +905,15 @@ Only act knows how the work stands: never say that something is done, found or b
                     case .key, .double, .right: try await screen.settle(.milliseconds(120), most: .milliseconds(900))
                     default: try await Task.sleep(for: .milliseconds(90))
                     }
-                    doing = ""
                     if reason == Desktop.moved { _ = try await gaveWay() }
                     if let reason { r.failed = true; r.results.append(line.prefix { $0 != "\n" } + ": " + reason); return }
                 }
             }
             if delta == nil { return }
+            let open = lines.open
+            if let a = Action.parse(open), a.verb == .say { if !a.text.hasPrefix("@"), heard || !reply.isEmpty || a.text.count > 40 { speak(a.text, at: spot(a, shot), whole: false) } }
+            else if r.actions.last?.verb == .say, r.held == nil, !Action.marked(open), !open.hasPrefix("<") { speak(open, at: nil, whole: false) }
         } while true
     }
+    private func spot(_ a: Action, _ shot: Shot?) -> CGPoint? { a.at.count == 2 ? shot?.place(a.at[0], a.at[1]) : nil }
 }

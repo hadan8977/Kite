@@ -101,6 +101,26 @@ struct ShortcutRow: View {
     }
 }
 
+// Whether Kite sees the screen, and whether it goes on looking while nobody asks for anything.
+struct SightRow: View {
+    @ObservedObject var p: Preferences
+    var body: some View {
+        Picker("See the screen", selection: Binding(get: { p.vision ? p.watch ? 2 : 1 : 0 }, set: { p.watch = $0 != 1; p.vision = $0 > 0 })) {
+            Text("Always").tag(2)
+            Text("While working").tag(1)
+            Text("Never").tag(0)
+        }
+    }
+}
+
+private struct UpdateRow: View {
+    @ObservedObject var update: Update
+    var body: some View {
+        Toggle(isOn: $update.automatic) { Text("Update automatically") }
+        LabeledContent("Version") { HStack(spacing: 10) { Text(Update.version).foregroundStyle(.secondary); Button("Check now") { update.check() }.disabled(!update.free) } }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var s: Session
     @ObservedObject var p: Preferences
@@ -118,13 +138,14 @@ struct SettingsView: View {
             LabeledContent("Stop") { Access.control.granted ? Text("Esc Esc") : Text("⌥ Esc") }
         }
         Section {
-            Toggle("Screen awareness", isOn: $p.vision)
-            Toggle("Always watching", isOn: $p.watch).disabled(!p.vision)
+            SightRow(p: p)
             Toggle("Answers and annotations only", isOn: $p.guideOnly)
+            Toggle("Send and delete without asking", isOn: $p.trusting).disabled(p.guideOnly)
             Toggle("Act while I speak", isOn: $p.early).disabled(p.guideOnly || p.conversation || !p.asr.wire.streaming)
             Toggle("Read aloud", isOn: $p.readAloud).disabled(!p.tts.ready && !p.readAloud)
         }
         Section("Permissions") { AccessRows() }
+        if let update = (NSApp.delegate as? App)?.update, update.available { Section { UpdateRow(update: update) } }
     }
 
     @ViewBuilder private var service: some View {

@@ -21,6 +21,8 @@ import KiteCore
     private var due = false
 
     init(_ route: Route) { self.route = route }
+    // Whether the screen may be sent right now.
+    var looking: () -> Bool = { true }
 
     private func setup(_ line: Line, _ rules: String) async throws {
         let task = ["type":"string","description":"What the user said, word for word"]
@@ -284,7 +286,7 @@ import KiteCore
     }
 
     private func scheduleFrame(_ line: Line) {
-        guard frame == nil, let screen, screen.changed != changed else { return }
+        guard frame == nil, let screen, screen.changed != changed, looking() else { return }
         frame = Task {
             defer { if self.line?.socket === line.socket { frame = nil } }
             try await Task.sleep(until:next,clock:.continuous)

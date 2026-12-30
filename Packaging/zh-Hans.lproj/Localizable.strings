@@ -1,6 +1,9 @@
 "Dictation" = "听写";
 "Reasoning" = "推理";
 "Read aloud" = "朗读";
+"Update automatically" = "自动更新";
+"Version" = "版本";
+"Check now" = "立即检查";
 "Live" = "实时对话";
 "Mac" = "本机";
 "Doubao SAUC" = "豆包 SAUC";
@@ -22,6 +25,7 @@
 
 "Kite" = "Kite";
 "Kite Ink" = "Kite Ink";
+"Kite Words" = "Kite Words";
 "Kite Hand" = "Kite Hand";
 "Kite Marker" = "Kite Marker";
 "Display changed" = "屏幕变了";
@@ -61,6 +65,9 @@
 "Listening" = "在听";
 "Idle" = "待机";
 "Responding" = "在回答";
+"Thinking" = "思考中";
+"Checking" = "检查一遍";
+"Waiting for your OK" = "等你确认";
 "Send" = "发送";
 "Stop %@" = "停止 %@";
 "Close" = "关闭";
@@ -101,6 +108,8 @@
 
 "Waiting" = "等一下";
 "Waiting for %@" = "等 %@";
+"Watching" = "在看着";
+"Watching for %@" = "盯着 %@";
 "Reading %@" = "读 %@";
 "Marking %@" = "标注 %@";
 "Switch to the target app first" = "请先切到目标应用";
@@ -148,6 +157,9 @@
 "Too many requests to %@" = "%@的请求超限了";
 "Error %lld from %@" = "%2$@返回 %1$lld";
 "Delete" = "删除";
+"Delete permanently" = "永久删除";
+"Empty the Trash" = "清倒废纸篓";
+"Click Allow" = "请点「允许」";
 "Press ⌘↩ to send" = "按 ⌘↩ 发送";
 "Send email" = "发送邮件";
 "Send “%@” in %@" = "在%2$@发出：%1$@";
@@ -172,9 +184,12 @@
 "Couldn’t change shortcut" = "快捷键未更改";
 "Show Kite shortcut" = "唤起 Kite 的快捷键";
 "Press keys…" = "按下快捷键…";
-"Screen awareness" = "屏幕感知";
-"Always watching" = "一直看屏幕";
+"See the screen" = "看屏幕";
+"Always" = "一直";
+"While working" = "干活时";
+"Never" = "从不";
 "Answers and annotations only" = "只回答和标注";
+"Send and delete without asking" = "发送和删除不再确认";
 "Act while I speak" = "边说边做";
 "Permissions" = "权限";
 "Channel" = "用途";
@@ -236,20 +251,17 @@
 "Pressing Return" = "按下回车";
 "The second one is Thursday at 3 PM." = "第二场在周四下午三点。";
 "Three things changed last week.\n\n1. The legend on the cover no longer overlaps the title.\n2. Page 6 has new data in the original table.\n3. The presentation now takes 5 minutes." = "上周的项目有三项变动。\n\n1. 封面图例不再遮挡标题。\n2. 第 6 页的数据已更新，原表格保留。\n3. 演示时间缩短到 5 分钟。";
-"What changed on the project last week?" = "上周的项目有什么变动";
 "There are two reviews in the second week of June." = "六月第二周有两场评审。";
 "Clicking Send" = "点击 发送";
 "I’ll send Xiaoman Lin the review time." = "我会把评审时间发给林小满。";
 "Screen recording access denied" = "录屏未允许";
 "Summarize this document" = "帮我总结这份文稿";
 "You’re in control" = "已接管";
-"The microphone disconnected. You can still edit what you said in the text field." = "麦克风连接已断开，刚才的语音已保存在输入框里，可以继续编辑。";
 "Open Finder and find the project proposal I sent Xiaoman Lin last Friday afternoon. Put all the unconfirmed times and locations in a table, then check them against the latest schedule I received around 10 this morning." = "请打开访达，找到上周五下午发给林小满的那份项目提案，把里面所有还没确认的时间和地点整理成一张表，再跟今天上午十点左右收到的最新日程核对一下。";
 "Clicking Move all completed items to the archive folder" = "点击 把所有已完成的条目移动到归档文件夹";
 "Clicking Archive" = "点击 归档";
 "I found last week’s task list.\nTwelve items are complete.\nI’ll leave the other three in place." = "找到了上周的任务清单。\n其中十二项已经完成。\n剩下的三项会留在原处。";
 "Thursday’s 3 PM review has moved to Conference Room 2" = "周四下午3点的评审改到二号会议室";
-"Prioritize the changes everyone suggested at this week’s review and tell me which ones we need to finish before Friday" = "请把这周评审会上大家提到的修改意见按优先级整理好，再告诉我哪些必须要在周五前完成";
 "Spring proposal" = "春季提案";
 "Summer proposal" = "夏季提案";
 "Fall proposal" = "秋季提案";

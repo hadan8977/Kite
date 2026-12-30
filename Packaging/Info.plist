@@ -13,13 +13,17 @@
     </array>
     <key>CFBundleExecutable</key><string>Kite</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>12</string>
-    <key>CFBundleShortVersionString</key><string>0.5.2</string>
+    <key>CFBundleVersion</key><string>13</string>
+    <key>CFBundleShortVersionString</key><string>0.6.0</string>
+    <key>SUFeedURL</key><string>https://github.com/hadan8977/Kite-releases/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>ojW7wMQARblnRiu51sDnZt1tj5e4kvlAaB4fS5ldH3w=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUAutomaticallyUpdate</key><true/>
     <key>CFBundleIconFile</key><string>Kite</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Kite transcribes speech on your Mac or sends audio to your chosen Dictation or Live service.</string>
-    <key>NSScreenCaptureUsageDescription</key><string>When screen awareness is on, Kite sends the entire display, including the menu bar and Dock, to your chosen Reasoning or Live service.</string>
+    <key>NSScreenCaptureUsageDescription</key><string>When Kite may see the screen, it sends the entire display, including the menu bar and Dock, to your chosen Reasoning or Live service.</string>
 </dict>
 </plist>

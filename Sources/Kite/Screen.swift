@@ -113,6 +113,17 @@ import KiteCore
         }
     }
 
+    // How much there is to see in a part of the screen, 0 for a blank one.
+    func clutter(_ box: CGRect) -> Int {
+        let whole = CGDisplayBounds(display), width = 192, height = 112
+        guard grid.count == width * height, whole.contains(box) else { return 0 }
+        func cell(_ value: CGFloat, _ size: CGFloat, _ count: Int) -> Int { min(count - 2, max(0, Int(value / size * CGFloat(count)))) }
+        let xs = cell(box.minX - whole.minX, whole.width, width)...cell(box.maxX - whole.minX, whole.width, width)
+        let ys = cell(box.minY - whole.minY, whole.height, height)...cell(box.maxY - whole.minY, whole.height, height)
+        let sum = ys.reduce(0) { sum, y in xs.reduce(sum) { let i = y * width + $1; return $0 + abs(Int(grid[i]) - Int(grid[i + 1])) + abs(Int(grid[i]) - Int(grid[i + width])) } }
+        return sum / (xs.count * ys.count)
+    }
+
     func settle(_ least: Duration, most: Duration) async throws {
         let start = ContinuousClock.now, end = start + most
         try await Task.sleep(until: min(start + least, end), clock: .continuous)

@@ -91,14 +91,6 @@ public enum Command {
         // "Send it" is a yes to sending and to nothing else.
         return ["发吧","删吧","send it","delete it"].map(clean).contains(word) && (deed.isEmpty || !Action.kinds(text).isDisjoint(with: Action.kinds(deed)))
     }
-    // Leaves the small yes and no to Kite. Only the user can say so.
-    public static func trusts(_ text: String) -> Bool {
-        text.split { "，。；！？,;!?.".contains($0) }.contains { part in
-            let word = clean(String(part))
-            if ["you decide","you can decide","you choose","your call","it's your call","up to you","it's up to you","use your judgment","don't ask me"].map(clean).contains(word) { return true }
-            return part.split(separator: " ").contains { ["你定","你决定","你做主","你看着办","不用问我","别问我"].contains(where: clean(String($0)).hasSuffix) }
-        }
-    }
     // Someone nodding along while Kite works. Nothing to act on.
     public static func nods(_ text: String) -> Bool {
         let nods = ["嗯","嗯嗯","哦","好","好的","行","对","对对","ok","可以","谢谢","okay","yeah","yes","yep","right","thanks","thank you","got it","uh-huh","mm-hmm","sounds good"].map(clean)

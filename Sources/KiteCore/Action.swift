@@ -27,6 +27,10 @@ public struct Action: Equatable, Sendable {
         guard let verb = Verb(rawValue: letters.lowercased()) else { return nil }
         var action = Action(verb: verb)
         rest = rest[letters.endIndex...]
+        // Words may stand beside what they are about.
+        if verb == .say, let place = rest.prefixMatch(of: #/\s*@\s*(\d{1,4})[\s,，]+(\d{1,4})\s+/#), let x = Double(place.1), let y = Double(place.2), max(x, y) <= 1000 {
+            action.at = [x, y]; rest = rest[place.range.upperBound...]
+        }
         // "> right click 450 238" is how anyone would say it.
         if [.double, .triple, .right].contains(verb), let word = rest.prefixMatch(of: #/[\s-]*click\b/#) { rest = rest[word.range.upperBound...] }
         let needsEnd = verb == .drag || (verb.marks && verb != .point)
@@ -37,7 +41,7 @@ public struct Action: Equatable, Sendable {
             action.at = [0, 0]
             guard rest.contains(where: { !$0.isWhitespace }) else { return nil }
         }
-        for _ in action.at.count..<numbers {
+        for _ in 0..<max(0, numbers - action.at.count) {
             let digits = coordinates.drop { !$0.isNumber && $0 != "-" }.prefix { $0.isNumber || "-.".contains($0) }
             guard let n = Double(digits), (0...1000).contains(n) else {
                 // A ring with only a centre still says where.
@@ -61,20 +65,33 @@ public struct Action: Equatable, Sendable {
     }
 
     // Words on a control that send, spend or destroy. The model is told to ask first; this holds when it forgets.
-    // What a yes was for. A yes to sending says nothing about deleting.
+    // What a yes was for. A yes to sending says nothing about deleting. What stands in quotes is a message or a name, not a deed.
     public static func kinds(_ text: String) -> Set<Int> {
-        let text = text.lowercased()
+        let text = text.lowercased().replacing(#/“[^”]*”|「[^」]*」|"[^"]*"|发(现|生|票|展|烧|明|布会)|[开出]发|[交应对]付/#, with: "")
         let groups = [["发", "回车", "press return", "send", "post", "publish"], ["删", "清", "抹", "卸载", "废纸篓", "trash", "delete", "erase", "uninstall"],
-                      ["付", "支", "买", "下单", "转账", "pay", "buy", "purchase", "checkout"], ["提交", "submit"], ["允许", "授权", "allow"]]
+                      ["付", "买", "下单", "提交订单", "转账", "pay", "buy", "purchase", "checkout", "place order", "place your order"], ["提交", "submit"], ["允许", "授权", "allow"],
+                      ["清倒", "清空", "抹", "永久", "立即删", "empty", "erase", "permanent", "delete immediately"]]
         return Set(groups.indices.filter { groups[$0].contains(where: text.contains) })
+    }
+    // Money, permissions and what no Trash keeps.
+    public static let grave: Set = [2, 4, 5]
+    // What the user has asked for in so many words, the latest word last. "先别提交" takes it back, and a draft is not to be sent.
+    public static func asked(_ goals: [String]) -> Set<Int> {
+        goals.flatMap { $0.lowercased().split { "，。；！？,;!?\n".contains($0) } }.reduce(into: Set<Int>()) { asked, clause in
+            let part = clause.filter { !"“”「」\"".contains($0) }
+            var deeds = kinds(part)
+            if part.contains(#/(给|跟|和)(?!我)[^我]{1,12}说|(告诉|通知|转给|回复)(?!我)|回(他|她|一|个)|(^\s*|\b(please|and|then|you|to|just|also)\s+)(tell|reply|email|message|text)\b(?! me)/#),
+               !part.contains(#/草稿|起草|草拟|\bdraft/#) { deeds.insert(0) }
+            if part.contains(#/别(?!的|人)|不|等我|n['’]t\b|\b(not|never|without|until|before)\b/#) { asked.subtract(deeds) } else { asked.formUnion(deeds) }
+        }.subtracting(grave)
     }
     public static func weighty(_ label: String) -> Bool {
         let word = Command.clean(label), first = label.lowercased().split { !$0.isLetter }.first.map(String.init) ?? ""
         // "最近删除", "版本发布", "已发送" and "支付渠道" are places, not deeds. "删除记录" may be either.
-        if ["最近", "已", "未", "待", "版本"].contains(where: word.hasPrefix)
+        if ["最近", "最新", "已", "未", "待", "版本"].contains(where: word.hasPrefix) || word.contains("发布会")
             || word.contains(#/^(支付|付款|发布|发表|发送|购买|提交|转账|授权).*(宝|渠道|方式|记录|日志|状态|时间|设置|管理|明细|历史|率|人数|金额|会)$/#) { return false }
-        return ["发送","发布","发表","删除","清空","抹掉","卸载","付款","支付","购买","下单","提交","转账","移到废纸篓","允许","授权"].contains { word.contains($0) }
-            || ["movetotrash","dontallow"].contains(where: word.hasPrefix) || word.count < 24 && ["allow","send","post","publish","delete","erase","pay","buy","purchase","submit","checkout","uninstall"].contains(first)
+        return ["发送","发布","发表","删除","清空","清倒","抹掉","卸载","付款","支付","购买","下单","提交","转账","移到废纸篓","允许","授权"].contains { word.contains($0) && word.count <= $0.count + 8 }
+            || ["movetotrash","dontallow","placeorder","placeyourorder"].contains(where: word.hasPrefix) || word.count < 24 && !word.contains(#/^post(?!$|now|all|reply|comment|anyway)/#) && ["allow","send","post","publish","delete","erase","empty","pay","buy","purchase","submit","checkout","uninstall"].contains(first)
     }
 }
 
@@ -82,6 +99,8 @@ public struct Action: Equatable, Sendable {
 public struct Lines {
     private var rest = "", thinking = false, call = "", file: [String]?
     public init() {}
+    // The line that is still being written, for words that are shown as they come.
+    public var open: String { file == nil && !thinking && call.isEmpty ? rest.trimmingCharacters(in: .whitespaces) : "" }
     public mutating func feed(_ text: String, last: Bool = false) -> [String] {
         rest += text
         var parts = rest.split(separator: "\n", omittingEmptySubsequences: false)

@@ -39,6 +39,8 @@ struct Shot {
 @MainActor enum Desktop {
     nonisolated static let stamp: Int64 = 0x4B495445
     static var passThrough: (Bool) -> Void = { _ in }, showHand: (CGPoint?) -> Void = { _ in }
+    // Kite's own field has the keyboard. The app Kite works in still knows where its cursor is.
+    static var writing: () -> Bool = { false }
 
     // The app Kite works in. It is the front one until the user goes to work in another.
     private static var strayed = false, target: NSRunningApplication?
@@ -46,7 +48,9 @@ struct Shot {
     static var touched: ContinuousClock.Instant?
     private static var stirred: ContinuousClock.Instant?
     static let moved = "The user did something themselves, so this step and the rest were not done. Go on from the new screen"
-    static func reset() { strayed = false; target = nil; touched = nil; doubted = nil; cutting = false }
+    // The app in front in the last picture. Someone else may have come to the front since, and keys go wherever that is.
+    private static var seen: pid_t?
+    static func reset() { strayed = false; target = nil; seen = nil; touched = nil; doubted = nil; cutting = false }
     private static func app() -> NSRunningApplication? {
         if !strayed || target?.isTerminated != false { target = NSWorkspace.shared.frontmostApplication; strayed = false }
         return target
@@ -80,7 +84,7 @@ struct Shot {
     }
     private static func focused(_ attribute: String, anywhere: Bool = false) -> String? {
         guard AXIsProcessTrusted() else { return nil }
-        let root = strayed && !anywhere ? target.map { AXUIElementCreateApplication($0.processIdentifier) } : nil
+        let root = !anywhere && (strayed || writing()) ? app().map { AXUIElementCreateApplication($0.processIdentifier) } : nil
         let system = root ?? AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.08)
         guard let field = value(system, kAXFocusedUIElementAttribute) else { return nil }
@@ -88,6 +92,10 @@ struct Shot {
     }
     private static var secure: Bool { [false, true].contains { focused(kAXSubroleAttribute, anywhere: $0) == "AXSecureTextField" } }
     private static var editing: Bool { ["AXTextField", "AXTextArea", "AXComboBox"].contains(focused(kAXRoleAttribute) ?? "") }
+    private static var searching: Bool {
+        let field = [kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].compactMap { focused($0) }.joined().lowercased()
+        return field.contains("search") || field.contains("搜")
+    }
     private static var multiline: Bool { focused(kAXRoleAttribute) == "AXTextArea" }
 
     static func capture(_ screen: Screen, width: CGFloat, height: CGFloat = .infinity, under cap: Int) async throws -> (display: CGDirectDisplayID, image: CGImage, jpeg: Data) {
@@ -108,6 +116,7 @@ struct Shot {
         let (picture, marks) = try drawing?.paint(image) ?? (image, "")
         let jpeg = await Screen.jpeg(picture, under: .max)
         guard !secure else { throw Issue.hint("Enter the password yourself") }
+        seen = app?.processIdentifier
         return Shot(display: display, bounds: CGDisplayBounds(display), image: image, jpeg: jpeg,
                     app: app?.localizedName ?? "", pid: app?.processIdentifier ?? 0, page: page(app?.processIdentifier ?? 0), text: written(app), offers: await list, marks: marks)
     }
@@ -194,13 +203,16 @@ struct Shot {
         for app in apps {
             for name in [app.deletingPathExtension().lastPathComponent, files.displayName(atPath: app.path)] {
                 let word = Command.clean(name.lowercased().hasSuffix(".app") ? String(name.dropLast(4)) : name)
-                if word == target { return workspace.open(app) }
+                if word == target { launch(app); return true }
                 if prefix == nil && word.hasPrefix(target) { prefix = app }
                 if partial == nil && word.contains(target) { partial = app }
             }
         }
-        return (prefix ?? partial).map { workspace.open($0) } ?? false
+        guard let app = prefix ?? partial else { return false }
+        launch(app); return true
     }
+    // Opened like a document, an app passes for something Kite wants to change, and macOS warns the user.
+    private static func launch(_ app: URL) { NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) }
 
     private nonisolated static let controls: Set = ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXComboBox", "AXTextField",
         "AXTextArea", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXSlider", "AXIncrementor", "AXDisclosureTriangle", "AXDockItem", "AXColorWell"]
@@ -257,7 +269,7 @@ struct Shot {
     }
     // Models name a control better than they place it. The point stands when it is on that control. Otherwise the nearest
     // one in the front window with exactly that name wins, then a similar name close to the point.
-    private static func target(_ a: Action, _ shot: Shot) -> (point: CGPoint, labels: [String], other: String?, sure: Bool) {
+    private static func target(_ a: Action, _ shot: Shot) -> (point: CGPoint, labels: [String], other: String?, sure: Bool, live: Bool) {
         let name = a.verb == .scroll ? "" : a.text
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.04)
@@ -271,7 +283,7 @@ struct Shot {
         let origin = blind ? used.last ?? shot.place(500, 500) : shot.place(a.at[0], a.at[1]), own = blind ? nil : hit(origin)
         func named(_ c: Control?) -> Bool { c?.labels.contains { Command.alike($0, name) } ?? false }
         // A drag may be named after what moves or after where it goes.
-        guard !name.isEmpty, !named(own), a.verb != .drag || !named(hit(shot.place(a.at[2], a.at[3]))) else { return (origin, own?.labels ?? [], nil, named(own)) }
+        guard !name.isEmpty, !named(own), a.verb != .drag || !named(hit(shot.place(a.at[2], a.at[3]))) else { return (origin, own?.labels ?? [], nil, named(own), own?.live ?? false) }
         func middle(_ c: Control, _ list: Bool = false) -> CGPoint? {
             let p = CGPoint(x: c.frame.midX, y: c.frame.midY)
             return (c.live || list && c.words) && c.frame.width > 0 && (blind || c.frame.width <= 240) && c.frame.height <= 160 && shot.bounds.contains(p) ? p : nil
@@ -279,31 +291,31 @@ struct Shot {
         let app = AXUIElementCreateApplication(shot.pid), end = ContinuousClock.now + .milliseconds(blind ? 700 : 150)
         // Only a list of names can be off by one: there the point lands on a readable neighbour.
         let other = own.flatMap { $0.words && $0.frame.height < 160 ? $0.labels.first { $0.count < 60 && !Command.clean($0).isEmpty } : nil }
-        var near: (CGPoint, [String])?, reach = CGFloat.infinity, elsewhere = false
+        var near: (CGPoint, [String], Bool)?, reach = CGFloat.infinity, elsewhere = false
         _ = search(app, until: end) { c in
             // What a closed box shows is its state, not a choice on offer.
             if c.role == "AXMenuItem" && !c.state.isEmpty { return nil }
             let labels = blind && c.role == "AXPopUpButton" ? c.labels.filter { $0 != c.state } : c.labels
             if other != nil && c.words && c.frame.height < 160 && c.labels.contains(where: { $0.count < 60 && Command.alike($0, name) }) { elsewhere = true }
             if let p = middle(c, blind || other != nil), labels.contains(where: { $0 == name || !Command.clean(name).isEmpty && Command.clean($0) == Command.clean(name) }),
-               hypot(p.x - origin.x, p.y - origin.y) < reach, !blind || named(hit(p)) { near = (p, c.labels); reach = hypot(p.x - origin.x, p.y - origin.y) }
+               hypot(p.x - origin.x, p.y - origin.y) < reach, !blind || named(hit(p)) { near = (p, c.labels, c.live); reach = hypot(p.x - origin.x, p.y - origin.y) }
             return nil
         }
-        if let near { return (near.0, near.1, nil, true) }
-        if blind { return (origin, [], "", false) }
+        if let near { return (near.0, near.1, nil, true, near.2) }
+        if blind { return (origin, [], "", false, false) }
         // "罗小姐 低" means the button 低 in that row, not the box next to it.
         func part(_ c: Control?) -> Bool { c.map { $0.live && $0.labels.contains { !Command.clean($0).isEmpty && Command.clean(name).contains(Command.clean($0)) } } ?? false }
-        if part(own) { return (origin, own?.labels ?? [], nil, true) }
+        if part(own) { return (origin, own?.labels ?? [], nil, true, true) }
         for radius in stride(from: 16.0, through: 96, by: 16) {
             for i in 0..<8 {
                 let angle = Double(i) * .pi / 4
-                if let c = hit(CGPoint(x: origin.x + radius * cos(angle), y: origin.y + radius * sin(angle))), let p = middle(c), named(c) || part(c) { return (p, c.labels, nil, true) }
+                if let c = hit(CGPoint(x: origin.x + radius * cos(angle), y: origin.y + radius * sin(angle))), let p = middle(c), named(c) || part(c) { return (p, c.labels, nil, true, c.live) }
             }
         }
         // A file name is meant to the letter. The folder may have changed since the line was written.
-        if other != nil, !elsewhere, name.contains(#/\.\w{1,5}$/#) { return (origin, [], "", false) }
+        if other != nil, !elsewhere, name.contains(#/\.\w{1,5}$/#) { return (origin, [], "", false, false) }
         // The name is on screen but not here. A wrong file dragged away is worse than one more look.
-        return (origin, own?.labels ?? [], elsewhere && a.verb != .drag ? other : nil, false)
+        return (origin, own?.labels ?? [], elsewhere && a.verb != .drag ? other : nil, false, own?.live ?? false)
     }
 
     private static let keys: [String: CGKeyCode] = [
@@ -345,12 +357,17 @@ struct Shot {
     }
     static func label(_ a: Action, _ shot: Shot?) -> String? {
         if a.verb == .rm { return String(localized: "Delete") }
-        if !a.at.isEmpty && Action.weighty(a.text) { return String(a.text.prefix(24)) }
         // A calculator's 删除 takes back one digit.
-        if !a.at.isEmpty, let shot, app()?.bundleIdentifier != "com.apple.calculator",
-           let label = target(a, shot).labels.first(where: Action.weighty) { return String(label.prefix(24)) }
+        if a.verb.usesMouse, ![.move, .scroll].contains(a.verb), let shot, app()?.bundleIdentifier != "com.apple.calculator" {
+            let found = target(a, shot)
+            // A button does what it says. Other words may be a chat or a song that is only opened, unless they say nothing else.
+            if let label = (found.labels + [a.text]).first(where: { Action.weighty($0) && (found.live || found.labels.isEmpty || Command.clean($0).count < 7 || $0.allSatisfy(\.isASCII) && $0.split(separator: " ").count < 3) }) { return String(label.prefix(24)) }
+        }
         let shortcutKey = a.verb == .key ? shortcut(a.text) : nil
         if let (key, flags) = shortcutKey {
+            if key == 51, flags.contains(.maskCommand), flags != .maskCommand, app()?.bundleIdentifier == "com.apple.finder" {
+                return flags.contains(.maskShift) ? String(localized: "Empty the Trash") : String(localized: "Delete permanently")
+            }
             if key == 51 && (flags == .maskCommand || flags == [.maskCommand, .maskShift]) { return String(localized: "Delete") }
             if key == 36 && flags == .maskCommand { return String(localized: "Press ⌘↩ to send") }
             if key == 2 && flags == [.maskCommand, .maskShift], app()?.bundleIdentifier == "com.apple.mail" { return String(localized: "Send email") }
@@ -359,19 +376,23 @@ struct Shot {
         // Return in one line of a web form presses its button.
         if let shot, shot.page.contains("http"), !multiline {
             // The weighty button of the form the cursor is in. A search box has none.
-            let field = [kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].compactMap { focused($0) }.joined().lowercased()
-            if !field.contains("search"), !field.contains("搜"),
+            if !searching,
                let button = search(AXUIElementCreateApplication(shot.pid), until: ContinuousClock.now + .milliseconds(200), { control in
                    control.live ? control.labels.first(where: Action.weighty) : nil
                }) { return String(button.prefix(24)) }
         }
 
         let names = ["messages","信息","微信","wechat","weixin","qq","telegram","whatsapp","signal","slack","discord",
-                     "lark","飞书","feishu","钉钉","dingtalk","企业微信","wecom","teams","microsoft teams","messenger","imessage","ichat","mail","邮件","outlook","microsoft outlook",
-                     "thunderbird","spark","foxmail","terminal","终端","iterm","iterm2","warp","ghostty","alacritty","kitty","wezterm"]
+                     "lark","飞书","feishu","钉钉","dingtalk","企业微信","wecom","teams","microsoft teams","messenger","imessage","ichat","terminal","终端","iterm","iterm2","warp","ghostty","alacritty","kitty","wezterm"]
         let id = app.bundleIdentifier?.lowercased() ?? ""
         let name = app.localizedName ?? ""
-        guard names.contains(where: { name.lowercased() == $0 || id.hasSuffix("." + $0) }) else { return nil }
+        guard let kind = names.firstIndex(where: { name.lowercased() == $0 || id.hasSuffix("." + $0) }) else { return nil }
+        // Return sends from the box a message is written in. In a search field, or on a list, it only picks.
+        if a.verb == .key, kind < names.firstIndex(of: "terminal")! {
+            guard ["AXTextField", "AXTextArea"].contains(focused(kAXRoleAttribute) ?? "AXTextArea"), !searching else { return nil }
+            let words = (focused(kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty { return String(localized: "Send “\(String(words.prefix(200)))” in \(name)") }
+        }
         return a.verb == .type ? String(localized: "Send “\(String(a.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)))” in \(name)") : String(localized: "Press Return in \(name)")
     }
 
@@ -457,7 +478,7 @@ struct Shot {
         private let lock = NSLock()
         private var kept = [CGEvent](), holds = 0, tap: CFMachPort?
         private(set) var owner: NSRunningApplication?
-        func shut() -> Bool {
+        func shut(for app: NSRunningApplication? = nil) -> Bool {
             lock.lock(); defer { lock.unlock() }
             if tap == nil {
                 let keys: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
@@ -467,7 +488,7 @@ struct Shot {
                 nonisolated(unsafe) let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
                 Thread.detachNewThread { CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes); CFRunLoopRun() }
             }
-            if holds == 0 { owner = NSWorkspace.shared.frontmostApplication }
+            if holds == 0 { owner = app ?? NSWorkspace.shared.frontmostApplication }
             holds += 1
             return true
         }
@@ -484,6 +505,16 @@ struct Shot {
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return nil }
             guard holds > 0, event.getIntegerValueField(.eventSourceUserData) != Desktop.stamp, event.getIntegerValueField(.keyboardEventKeycode) != 53,
                   let copy = event.copy() else { return Unmanaged.passUnretained(event) }
+            if owner?.processIdentifier == getpid() {
+                // Text and its editing are for the field. Shortcuts are for the Mac, and one that changes the app takes the user with it.
+                let code = event.getIntegerValueField(.keyboardEventKeycode), chord = event.flags.intersection([.maskCommand, .maskControl])
+                let jump = [48, 49].contains(code) && !event.flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate])
+                if type == .flagsChanged || jump || !chord.isEmpty && ![0, 6, 7, 8, 9].contains(code) {
+                    if jump, event.flags.contains(.maskCommand), type == .keyDown { DispatchQueue.main.async { Desktop.left() } }
+                    return Unmanaged.passUnretained(event)
+                }
+                if type == .keyDown { DispatchQueue.main.async { Desktop.caught() } }
+            }
             copy.setIntegerValueField(.eventSourceUserData, value: Desktop.stamp)
             kept.append(copy)
             DispatchQueue.main.async { Desktop.stirred = .now }
@@ -491,6 +522,10 @@ struct Shot {
         }
     }
     private static let gate = Gate()
+    // While Kite's field has lent the keyboard to the app it works in, what the user types is kept for the field.
+    static var caught: () -> Void = {}, left: () -> Void = {}
+    static func hold() -> Bool { gate.shut(for: .current) }
+    static func letGo() { gate.open() }
     // A menu takes every key on the Mac for as long as it is open, whichever app it belongs to.
     private static func menuOpen(_ pid: pid_t) -> Bool {
         (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).contains {
@@ -528,6 +563,11 @@ struct Shot {
     private static var doubted: Action?, cutting = false, used = [CGPoint]()
     static func perform(_ a: Action, _ shot: Shot?, _ screen: Screen) async throws -> String? {
         try Task.checkCancellation()
+        // What Kite opens may bring another app forward, and that one is meant: by name, with two clicks, a menu, or ⌘ with tab, space, H, Q, O or ↓.
+        defer {
+            if [.open, .double, .right, .drag].contains(a.verb) { seen = nil }
+            if a.verb == .key, let (key, flags) = shortcut(a.text), flags.contains(.maskCommand), [48, 49, 4, 12, 31, 125].contains(key) { seen = nil }
+        }
         if a.verb == .open {
             // The user asked for it, so it comes to the front, but not between two keystrokes.
             let work = { strayed = false; return try await open(a.text) ? nil : "Not found: \(a.text)" }
@@ -537,11 +577,13 @@ struct Shot {
         if a.verb == .mv { return await Files.desk.move(a.text) }
         if a.verb == .rm { return await Files.desk.trash(a.text) }
         guard AXIsProcessTrusted() else { throw Issue.setup("Accessibility access denied") }
+        if !a.verb.usesMouse, let seen, let now = app(), now.processIdentifier != seen { return "\(now.localizedName ?? "Another app") has come to the front, so nothing was typed. Look again" }
         // Shortcuts and browsers listen to the keyboard only in front.
         if a.verb.usesMouse { return try await pointer(a, shot, screen) }
         return strayed ? try await borrow { try await keyboard(a) } : try await keyboard(a)
     }
     private static func keyboard(_ a: Action) async throws -> String? {
+        guard !secure else { return "Passwords are for the user to type" }
         switch a.verb {
         case .key:
             guard var (code, flags) = shortcut(a.text) else { return "No such key" }
@@ -553,7 +595,6 @@ struct Shot {
             }
             try press(code, flags)
         case .type:
-            guard !secure else { return "Passwords are for the user to type" }
             // In Finder, letters typed outside a field only jump around the list.
             if app()?.bundleIdentifier == "com.apple.finder" {
                 let end = ContinuousClock.now + .milliseconds(900)
@@ -581,8 +622,8 @@ struct Shot {
     }
     private static func pointer(_ a: Action, _ shot: Shot?, _ screen: Screen) async throws -> String? {
         guard let shot else { return "The screen cannot be seen" }
-        var (point, _, other, sure) = target(a, shot)
-        for _ in 0..<4 where other == "" { try await Task.sleep(for: .milliseconds(120)); (point, _, other, sure) = target(a, shot) }
+        var (point, _, other, sure, _) = target(a, shot)
+        for _ in 0..<4 where other == "" { try await Task.sleep(for: .milliseconds(120)); (point, _, other, sure, _) = target(a, shot) }
         if other == "" { return "No “\(a.text)” there" }
         if let other, a != doubted { doubted = a; return "That is “\(other)”. If you mean it, write it again" }
         doubted = nil
@@ -603,6 +644,8 @@ struct Shot {
         if shared && !gate.shut() { return occupied }
         defer { if shared { releaseOnceClosed(spot.pid) } }
         let reason = try await deliver(a, spot, point, shot)
+        // The keys that follow are for the app that was clicked. The Dock and the menu bar hand over to another.
+        if [.click, .pick, .triple].contains(a.verb) { seen = NSRunningApplication(processIdentifier: spot.pid)?.activationPolicy == .regular ? spot.pid : nil }
         // Until a menu has gone it swallows the next click, and until it is there it has nothing to choose.
         for _ in 0..<12 where menu && menuOpen(spot.pid) || opens && !menuOpen(spot.pid) { try await Task.sleep(for: .milliseconds(50)) }
         return reason

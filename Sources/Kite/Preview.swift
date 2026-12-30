@@ -14,6 +14,21 @@ extension App {
             try? await Task.sleep(for: .milliseconds(650))
             guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fatalError(name) }
             view.cacheDisplay(in: view.bounds, to: rep)
+            // The bar and the words are two windows. The sample shows both where they stand.
+            if view === host, let sheet = words.contentView, session.said != nil, let second = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds) {
+                sheet.cacheDisplay(in: sheet.bounds, to: second)
+                let all = self.window.frame.union(words.frame)
+                guard let both = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(all.width * 2), pixelsHigh: Int(all.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { fatalError(name + " both") }
+                both.size = all.size
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: both)
+                for (part, frame) in [(rep, self.window.frame), (second, words.frame)] {
+                    part.draw(in: frame.offsetBy(dx: -all.minX, dy: -all.minY), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                try! both.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent(name + ".png"))
+                return
+            }
             try! rep.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent(name + ".png"))
         }
         func preview<V: View>(_ name: String, _ size: CGSize?, dark: Bool = false, _ content: V) async {
@@ -24,20 +39,25 @@ extension App {
             await store(name, view: v, window: p)
         }
         centerBar()
-        window.order(.below, relativeTo: 0)
+        window.order(.below, relativeTo: 0); words.order(.below, relativeTo: 0)
         let review = String(localized: "This week’s review focused on three things. The biggest question was whether readers could see the conclusion at a glance. Next came the chart units, then the old links in the appendix.\n\nUpdate the cover before Wednesday. Move the conclusion below the title, keep the photo, and remove the extra date at the top right.\n\nCheck the charts on Thursday morning. Pages 2 and 6 use different units. Use tens of thousands of yuan on both and note that the figures run through the end of May.\n\nThe two old links in the appendix can wait until next week. The originals are still in the shared folder, so the links won’t affect this presentation.\n\nAsk Xiaoman Lin to review the cover and charts once more before Friday. Once the numbers are confirmed, export the final version.")
         for name in ["rest","live","connecting","input","draft","draft-long","listen","interject","look","think","act","confirm","confirm-draft","typing","keypress",
                      "reply","long","followup","speaking","working","service","access","failed","notice",
-                     "listen-long","act-long","work-long","reply-live","long-title","huge","huge-dark","confirm-long","failed-long","notice-long","mixed",
-                     "hold","hold-dark","talk","talk-dark","confirm-said"] {
+                     "listen-long","act-long","work-long","reply-live","huge","huge-dark","confirm-long","failed-long","mixed",
+                     "hold","hold-dark","talk","talk-dark","confirm-said","steer","steer-dark","steer-draft","grace","grace-dark","watch","rest-dark"] {
             s.reset()
             s.meter.level = 0; s.voice.level = 0; s.prior = nil
-            s.compact = !["input","draft","draft-long","interject","followup"].contains(name)
+            s.compact = !["input","draft","draft-long","interject","followup","steer","steer-dark","steer-draft"].contains(name)
             s.connecting = name == "connecting"
             s.live = ["live","listen","interject","act","confirm","notice","listen-long","act-long","reply-live","hold","hold-dark","talk","talk-dark","confirm-said"].contains(name)
             s.draft = ""
             switch name {
             case "live": s.meter.level = 0.3
+            case "steer", "steer-dark", "steer-draft":
+                s.phase = .acting; s.doing = String(localized: "Clicking Archive")
+                if name == "steer-draft" { s.draft = String(localized: "PDFs only") }
+            case "grace", "grace-dark": s.phase = .confirm; s.pending = String(localized: "Send to Xiaoman Lin"); s.grace.level = 0.62
+            case "watch": s.phase = .thinking; s.doing = String(localized: "Watching")
             case "draft-long": s.draft = String(localized: "Open Finder and find the project proposal I sent Xiaoman Lin last Friday afternoon. Put all the unconfirmed times and locations in a table, then check them against the latest schedule I received around 10 this morning.")
             case "draft": s.draft = String(localized: "Summarize last week’s proposal in three points")
             case "listen", "interject":
@@ -64,14 +84,12 @@ extension App {
             case "reply": s.caption = String(localized: "The second one is Thursday at 3 PM.")
             case "long", "followup":
                 s.caption = String(localized: "Three things changed last week.\n\n1. The legend on the cover no longer overlaps the title.\n2. Page 6 has new data in the original table.\n3. The presentation now takes 5 minutes.")
-                s.history = [.init(request: String(localized: "What changed on the project last week?"), result: s.caption, steps: [])]
             case "speaking": s.phase = .reading; s.caption = String(localized: "There are two reviews in the second week of June.")
             case "working": s.phase = .acting; s.doing = String(localized: "Clicking Send"); s.caption = String(localized: "I’ll send Xiaoman Lin the review time.")
             case "service": s.phase = .failed; s.caption = String(localized: "No service configured"); s.recovery = .open(.service)
             case "access": s.phase = .failed; s.caption = String(localized: "Screen recording access denied"); s.recovery = .open(.general)
             case "failed": s.phase = .failed; s.caption = String(localized: "Connection lost"); s.draft = String(localized: "Summarize this document"); s.recovery = .retry
             case "notice": s.notice = String(localized: "You’re in control")
-            case "notice-long": s.notice = String(localized: "The microphone disconnected. You can still edit what you said in the text field.")
             case "listen-long":
                 s.phase = .hearing; s.meter.level = 0.83
                 s.transcript = String(localized: "Open Finder and find the project proposal I sent Xiaoman Lin last Friday afternoon. Put all the unconfirmed times and locations in a table, then check them against the latest schedule I received around 10 this morning.")
@@ -80,9 +98,6 @@ extension App {
                 s.phase = .acting; s.doing = String(localized: "Clicking Archive")
                 s.caption = String(localized: "I found last week’s task list.\nTwelve items are complete.\nI’ll leave the other three in place.")
             case "reply-live": s.caption = String(localized: "Thursday’s 3 PM review has moved to Conference Room 2")
-            case "long-title":
-                s.caption = review
-                s.history = [.init(request: String(localized: "Prioritize the changes everyone suggested at this week’s review and tell me which ones we need to finish before Friday"), result: review, steps: [])]
             case "huge", "huge-dark":
                 s.caption = [String(localized: "Spring proposal"),String(localized: "Summer proposal"),String(localized: "Fall proposal"),String(localized: "Winter proposal")].map { $0 + "\n" + review }.joined(separator: "\n\n")
             case "confirm-long":
@@ -95,7 +110,10 @@ extension App {
                 s.caption = String(localized: "Project Kite v2.3 review draft updated 🪁\n\nThe delivery date on page 12 is now June 18.\nhttps://example.com/reviews/2026/06/18/project-kite-v2.3.pdf\n\n3 attachments.")
             default: break
             }
-            window.appearance = NSAppearance(named: ["connecting","input","look","typing","long","access","notice","huge-dark","hold-dark","talk-dark"].contains(name) ? .darkAqua : .aqua)
+            window.appearance = NSAppearance(named: ["connecting","input","look","typing","long","access","notice","huge-dark","hold-dark","talk-dark","steer-dark","grace-dark","rest-dark"].contains(name) ? .darkAqua : .aqua)
+            words.appearance = window.appearance; s.grace.level = name.hasPrefix("grace") ? 0.62 : 0
+            resize()
+            try? await Task.sleep(for: .milliseconds(200))
             resize()
             await store(name, view: host)
         }

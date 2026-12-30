@@ -34,6 +34,8 @@ enum Vault {
     @Published var routes = Channel.allCases.map { Route($0, $0 == .listen ? .mac : .volc) }
     @AppStorage("conversation") var conversation = false
     @AppStorage("guideOnly") var guideOnly = false
+    // Sends, deletes and submits without a pause. Money, permissions and what no Trash keeps still need a yes.
+    @AppStorage("trusting") var trusting = false
     @AppStorage("sight") var vision = true
     @AppStorage("watch") var watch = true
     @AppStorage("readAloud") var readAloud = false
