@@ -18,7 +18,7 @@ import Foundation
         """
     }
 
-    static func run(_ command: String, free: Bool) async throws -> (status: Int32?, text: String) {
+    static func run(_ command: String, free: Bool, until called: () -> Bool) async throws -> (status: Int32?, text: String) {
         let process = Process(), output = FileManager.default.temporaryDirectory.appending(path: "kite-\(UUID().uuidString.prefix(8)).txt")
         FileManager.default.createFile(atPath: output.path, contents: nil)
         let shell = ["/bin/zsh", "-lc", "path+=(/opt/homebrew/bin /usr/local/bin)\n" + command]
@@ -33,6 +33,7 @@ import Foundation
         groups.insert(process.processIdentifier)
         // Someone who only has a word to say does not want it to start over.
         while process.isRunning {
+            if called() { left.append(job); return (nil, "Still running, and it goes on. You will be told when it ends") }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { left.append(job); throw error }
             if job.since.duration(to: .now) > .seconds(600) { left.append(job); return (nil, "Still running after ten minutes, and it goes on. You will be told when it ends") }
         }

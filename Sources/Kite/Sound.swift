@@ -9,7 +9,7 @@ private final class Frames {
     let consume: @MainActor (Gateway.Samples?, Double) -> Void
     var pending = Data()
     var gate = VoiceGate()
-    var ticks = 0
+    var ticks = 0, loudest = 0.0
     private var lost: (@MainActor () -> Void)?
 
     init(_ source: AVAudioFormat, to target: AVAudioFormat, lost: @escaping @MainActor () -> Void, deliver: @escaping @MainActor (Gateway.Samples?, Double) -> Void) throws {
@@ -73,7 +73,7 @@ private final class Frames {
             }
             event = gate.push(frame, rms: rms, shortCommand: short, interrupting: interrupting)
         }
-        ticks += 1
+        ticks += 1; loudest = max(loudest, gate.level(rms))
         var update: Gateway.Samples?
         switch event {
         case .begin(let head):
@@ -87,11 +87,12 @@ private final class Frames {
         default:
             let writer = continuous ?? output
             writer?.yield((frame,false))
-            guard ticks.isMultiple(of: writer == nil ? 6 : 3) else { return }
+            guard ticks.isMultiple(of: 3) else { return }
         }
-        DispatchQueue.main.async { [control, consume, update, token = observed, continuous] in
-            if continuous != nil || control.withLock({ $0.revision }) == token { consume(update,rms) }
+        DispatchQueue.main.async { [control, consume, update, loudest, token = observed, continuous] in
+            if continuous != nil || control.withLock({ $0.revision }) == token { consume(update,loudest) }
         }
+        loudest = 0
     }
 }
 

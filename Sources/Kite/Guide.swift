@@ -23,8 +23,8 @@ struct Guide: Identifiable {
     var bounds: CGRect { CGRect(x: min(from.x,to.x), y: min(from.y,to.y),
                                 width: max(1,abs(from.x-to.x)), height: max(1,abs(from.y-to.y))) }
 
-    // Kite's own hand: its pen, its pointer and an open microphone. Everything else stays neutral.
-    static let ink = Color(red: 0.945, green: 0.286, blue: 0.11)
+    // Kite's own hand: its pen and its pointer.
+    static let ink = KiteMark.blue
     static let halo = Color.white.opacity(0.85)
     static let pen: [(Color, CGFloat)] = [(halo, 5), (ink, 2.6)]
     func path(pad: CGFloat = 0) -> Path {
@@ -192,7 +192,7 @@ private struct Stroke: View {
             boxes.append(values.map { String(Int((min(1, max(0, $0)) * 1000).rounded())) }.joined(separator: " "))
         }
         guard let painted = context.makeImage() else { throw Issue.hint("Action interrupted") }
-        return (painted, "\nThe user marked on the screen, in orange: " + boxes.joined(separator: ", "))
+        return (painted, "\nThe user marked on the screen, in blue: " + boxes.joined(separator: ", "))
     }
 }
 

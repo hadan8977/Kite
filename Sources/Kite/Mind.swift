@@ -1,5 +1,6 @@
 import Foundation
 import NaturalLanguage
+import os
 import KiteCore
 
 struct Memo {
@@ -42,6 +43,11 @@ struct Memory {
         let signs = words.matches(of: #/[\p{Han}\p{Hiragana}\p{Katakana}]/#).count, others = words.split(separator: " ").filter { $0.contains(#/^\p{Latin}/#) }.count
         guard signs > 2 || words.split(separator: " ").count > 2 else { return nil }
         return NLLanguageRecognizer.dominantLanguage(for: signs >= others ? words.replacing(#/\p{Latin}+/#, with: " ") : words)?.rawValue
+    }
+    var said: String { memos.last { $0.role == .kite }?.text ?? "" }
+    // The beginning of a sentence that has gone on since.
+    mutating func outgrow(_ words: String) {
+        if let i = memos.lastIndex(where: { $0.role == .user }), memos[i].text.hasPrefix("User: " + words) { memos[i].text = "Heard so far: " + words }
     }
     // Takes back a picture nobody would look at.
     mutating func blind() { if let i = memos.lastIndex(where: { !$0.images.isEmpty }) { memos[i].images = [] } }
@@ -97,9 +103,11 @@ extension Gateway {
             try await Task.sleep(for: .seconds(1)); return try await session.bytes(for: request)
         }
     }
-    static func think(_ route: Route, rules: String, memory: Memory, deep: Bool) -> AsyncThrowingStream<String, Error> {
+    static func think(_ route: Route, rules: String, memory: Memory, deep: Bool, session: UUID? = nil) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { stream in
+            let state = OSAllocatedUnfairLock(initialState: (ended: false, request: Optional<URLSessionTask>.none))
             let task = Task {
+                var sent = rules.utf8.count, pictures = 0, received = 0, report: Count?
                 do {
                     let wire = route.wire, gemini = wire == .generate
                     var turns: [(role: String, parts: [JSON])] = []
@@ -119,6 +127,7 @@ extension Gateway {
                             }
                         }
                         let text = memo.scene.isEmpty ? memo.text : memo.text + "\n" + memo.scene
+                        sent += text.utf8.count; pictures += memo.images.count
                         let type = wire == .responses ? (user ? "input_text" : "output_text") : "text"
                         turns[index].parts.append(gemini ? ["text":text] : ["type":type,"text":text])
                     }
@@ -165,6 +174,7 @@ extension Gateway {
                     default: break
                     }
 
+                    if wire == .chat { body["stream_options"] = ["include_usage":true] }
                     if deep { request.timeoutInterval = 40 }
                     request.httpBody = try JSONSerialization.data(withJSONObject:body)
                     var (bytes, response) = try await answer(to: request)
@@ -172,14 +182,17 @@ extension Gateway {
                     if [429, 500, 502, 503, 504].contains((response as? HTTPURLResponse)?.statusCode) {
                         bytes.task.cancel(); try await Task.sleep(for: .seconds(1)); (bytes, response) = try await answer(to: request)
                     }
-                    defer { bytes.task.cancel() }
+                    let connection = bytes.task
+                    defer { connection.cancel() }
+                    state.withLock { $0.request = connection }
+                    try Task.checkCancellation()
                     if (response as? HTTPURLResponse)?.statusCode == 400 {
                         var text = ""
                         for try await line in bytes.lines where text.count < 2000 { text += line }
                         if unwelcome(text) { throw Refused() }
                     }
                     try check(response, name:route.lead)
-                    var received = false, cut = false, event = ""
+                    var cut = false, event = ""
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
                         if line.hasPrefix("event:") {
@@ -192,6 +205,11 @@ extension Gateway {
                         guard let row = try? JSONSerialization.jsonObject(with:Data(data.utf8)) as? JSON else { continue }
                         let type = row["type"] as? String ?? event
                         event = ""
+                        if let count = Count(row) {
+                            // Anthropic sends the input first, and what came out only at the end.
+                            if type == "message_delta", report != nil { report?.output = count.output }
+                            else { report = count; if type == "message_start" { report?.output = 0 } }
+                        }
                         if row["error"] != nil && !(row["error"] is NSNull) || type == "error" || type == "response.failed" { throw unwelcome(data) ? Refused() : Issue.service("Reasoning failed") }
                         // A reply that ran out of room ends in half a line, and half a file must not be saved.
                         let choice = (row["choices"] as? [JSON])?.first, candidate = (row["candidates"] as? [JSON])?.first
@@ -207,14 +225,29 @@ extension Gateway {
                             text = parts?.filter { $0["thought"] as? Bool != true }.compactMap { $0["text"] as? String }.joined()
                         default: continue
                         }
-                        if let text, !text.isEmpty { received = true; stream.yield(text) }
+                        if let text, !text.isEmpty {
+                            received += text.utf8.count
+                            if !state.withLock({ $0.ended }) { stream.yield(text) }
+                        }
                     }
-                    guard received else { throw Issue.service("No response") }
+                    guard received > 0 else { throw Issue.service("No response") }
                     if cut { throw Issue.hint("The reply was cut short. Try smaller steps.") }
                     stream.finish()
                 } catch { stream.finish(throwing:error) }
+                if report != nil || received > 0 || Task.isCancelled {
+                    await Usage.book.add(report, model: route.model, session: session, sent: sent, pictures: pictures, received: received)
+                }
             }
-            stream.onTermination = { _ in task.cancel() }
+            stream.onTermination = { reason in
+                guard case .cancelled = reason else { return }
+                state.withLock { $0.ended = true }
+                // The last useful line often comes just before the usage report.
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    task.cancel()
+                    state.withLock { $0.request }?.cancel()
+                }
+            }
         }
     }
 }

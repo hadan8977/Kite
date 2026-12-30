@@ -57,7 +57,7 @@ import KiteCore
         check(pcm == Data([0,1]))
 
         check(Command.app("打开 Finder。") == "finder" && Command.app("别打开访达") == nil)
-        check(Command.clause("打开访达，然后找文件") == "打开访达" && Command.clause("打开访达") == nil)
+        check(Command.instant("请往下滚一下。") == "> scroll down 0.8" && Command.instant("Undo that!") == "> key cmd+z" && Command.instant("保存到桌面") == nil)
         check(Command.stop("等一下！") && Command.stop("打开访达，等一下。") && !Command.stop("不要停止播放"))
         check(Command.stop("Please stop!") && Command.stop("Never mind.") && !Command.stop("stop the music"))
         check(Command.allows("Go ahead.") && !Command.allows("Yes, but wait"))

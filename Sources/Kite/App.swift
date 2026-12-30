@@ -70,13 +70,11 @@ final class Host<V: View>: NSHostingView<V> {
         host = Host(rootView: Bar(s: session))
         host.sizingOptions = []
         window.contentView = host
-        words = Panel("Kite Words")
-        words.becomesKeyOnlyIfNeeded = true
-        let sheet = Host(rootView: Words(s: session, script: session.script, grace: session.grace))
+        let sheet = Host(rootView: Words(s: session, grace: session.grace))
         sheet.sizingOptions = []
-        words.contentView = sheet
+        paper(sheet)
         Desktop.passThrough = { [weak self] active in
-            self?.window.ignoresMouseEvents = active; self?.words.ignoresMouseEvents = active
+            self?.window.ignoresMouseEvents = active; self?.words.ignoresMouseEvents = active; self?.worn = true
         }
         Desktop.writing = { [weak self] in self?.writing ?? false }
         Desktop.caught = { [weak self] in self?.session.takeBack() }
@@ -183,7 +181,17 @@ final class Host<V: View>: NSHostingView<V> {
     }
 
     // The words stand under the bar, or beside what they are about, and stay there as long as they last. The user may drag them.
-    private var spot: (corner: CGPoint, floor: CGFloat)?, subject: CGPoint?, spoken = false
+    private var spot: (corner: CGPoint, floor: CGFloat)?, subject: CGPoint?, spoken = false, rest: Task<Void, Never>?, glass = CGRect.zero, worn = false
+    // Clicks where a window is empty go to what is behind, until it has once been told which clicks to take. So the next words get a new one.
+    private func paper(_ sheet: NSView?) {
+        words?.contentView = nil; words?.orderOut(nil)
+        words = Panel("Kite Words"); words.becomesKeyOnlyIfNeeded = true; words.contentView = sheet; worn = false
+    }
+    // The window reaches as far as its glass, or further, the way the words will grow.
+    private func stand(_ room: CGFloat = 0) {
+        let room = max(room, glass.height), frame = CGRect(x: glass.minX, y: session.rising ? glass.minY : glass.maxY - room, width: glass.width, height: room).insetBy(dx: -Bar.inset, dy: -Bar.inset)
+        if frame != words.frame { words.setFrame(frame, display: true) }
+    }
     private func speak() {
         guard let said = session.said, !session.hidden, pane == nil else {
             spot = nil; subject = nil
@@ -193,13 +201,23 @@ final class Host<V: View>: NSHostingView<V> {
             return
         }
         guard dragging !== words, let area = screen?.frame else { return }
+        if !spoken, worn { paper(words.contentView) }
         let size = CGSize(width: Words.width, height: Words.height(session.tall, buttons: session.asking || session.remedy != nil)), bar = session.size.height
         if case .kite = said, session.about != subject { subject = session.about; spot = subject.flatMap(beside) }
         var corner = CGPoint(x: min(max(area.minX + Bar.gap, anchor.x - size.width / 2), area.maxX - Bar.gap - size.width),
                              y: session.flipped ? anchor.y - Self.head + Bar.gap + bar + 8 + size.height : anchor.y - Bar.gap - bar - 8)
         if case .kite = said, let spot { corner = CGPoint(x: spot.corner.x, y: max(spot.corner.y, spot.floor + size.height)) }
-        let frame = CGRect(x: corner.x.rounded(), y: (corner.y - size.height).rounded(), width: size.width, height: size.height).insetBy(dx: -Bar.inset, dy: -Bar.inset)
-        if frame != words.frame { words.setFrame(frame, display: true) }
+        // A window that grew with every line would shake what is written on its glass. It takes room for the longest words at once, and gives it back when they rest.
+        let rising = if case .kite = said, spot != nil { false } else { session.flipped }
+        if session.rising != rising { session.rising = rising }
+        glass = CGRect(x: corner.x.rounded(), y: (corner.y - size.height).rounded(), width: size.width, height: size.height)
+        let room = words.frame.height - Bar.inset * 2
+        stand(previewing ? 0 : spoken && size.height <= room ? room : Words.height(Words.most, buttons: true))
+        rest?.cancel()
+        rest = Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            if !Task.isCancelled, spoken, dragging !== words { stand() }
+        }
         guard !spoken else { return }
         spoken = true
         if !words.isVisible { words.alphaValue = 0 }
@@ -326,7 +344,7 @@ final class Host<V: View>: NSHostingView<V> {
             view.title = page.name
             view.sizingOptions = .preferredContentSize
             let tab = NSTabViewItem(viewController: view)
-            // The system paints a chosen tab in its accent, and blue belongs to the logo.
+            // The system paints a chosen tab in its accent. Here nothing is lit but the microphone.
             tab.image = NSImage(systemSymbolName: page.symbol, accessibilityDescription: page.name)?.withSymbolConfiguration(.init(paletteColors: [.labelColor]))
             tabs.addTabViewItem(tab)
         }
@@ -587,8 +605,9 @@ final class Host<V: View>: NSHostingView<V> {
             pointer.orderFrontRegardless()
         }
         let top = NSScreen.screens.first?.frame.maxY ?? 0, at = CGPoint(x: point.x, y: top - point.y)
-        // Words in the way have had their time.
-        if spoken, case .kite = session.said, words.frame.contains(at) { session.caption = ""; words.orderOut(nil); speak() }
+        // Words in the way have had their time, and an empty part of the window is not needed.
+        if spoken, case .kite = session.said, glass.insetBy(dx: -Bar.inset, dy: -Bar.inset).contains(at) { session.caption = ""; words.orderOut(nil); speak() }
+        else if spoken, words.frame.contains(at) { stand() }
         if window.isVisible, window.frame.insetBy(dx: Bar.inset, dy: Bar.inset).contains(at) {
             window.orderOut(nil)
             Task { try? await Task.sleep(for: .milliseconds(400)); if !session.hidden { window.orderFrontRegardless() } }

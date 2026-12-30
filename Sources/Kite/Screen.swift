@@ -133,9 +133,9 @@ import KiteCore
     }
 
     // The first change since a given moment, after a pause. The pause keeps a busy page from being looked at without end.
-    func change(since before: ContinuousClock.Instant, after pause: Duration, within limit: Duration) async throws {
+    func change(since before: ContinuousClock.Instant, after pause: Duration, within limit: Duration, or called: () -> Bool = { false }) async throws {
         let start = ContinuousClock.now
-        while ContinuousClock.now < start + limit, news <= before || ContinuousClock.now < start + pause {
+        while !called(), ContinuousClock.now < start + limit, news <= before || ContinuousClock.now < start + pause {
             try await Task.sleep(for: .milliseconds(100))
         }
         if news > before { try await settle(.zero, most: .seconds(1)) }

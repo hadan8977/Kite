@@ -111,6 +111,7 @@ extension App {
             default: break
             }
             window.appearance = NSAppearance(named: ["connecting","input","look","typing","long","access","notice","huge-dark","hold-dark","talk-dark","steer-dark","grace-dark","rest-dark"].contains(name) ? .darkAqua : .aqua)
+            s.meter.trail = s.meter.trail.indices.map { s.meter.level * abs(sin(Double($0) * 1.7)) }
             words.appearance = window.appearance; s.grace.level = name.hasPrefix("grace") ? 0.62 : 0
             resize()
             try? await Task.sleep(for: .milliseconds(200))
@@ -125,6 +126,18 @@ extension App {
         await preview("settings-general", nil, SettingsView(s: s, page: .general))
         await preview("settings-general-dark", nil, dark: true, SettingsView(s: s, page: .general))
         await preview("settings-history", nil, SettingsView(s: s, page: .history))
+        let morning = Calendar.current.startOfDay(for: .now)
+        var usage = Usage.Summary(count: Count(input: 1190000, cached: 820000, output: 90000))
+        for (i,n) in [18,42,95,174,86,24,68,130,212,145,84,127,75].enumerated() {
+            usage.hours[morning.addingTimeInterval(Double(i + 7) * 3600)] = n * 1000
+        }
+        usage.models = ["gpt-5.4": 946000, "gemini-3-flash-preview": 334000]
+        usage.sessions = [.init(id: "", title: "", time: morning, tokens: 334000),
+                          .init(id: "1", title: s.history[0].request, time: morning.addingTimeInterval(68400), tokens: 904000),
+                          .init(id: "2", title: s.history[1].request, time: morning.addingTimeInterval(28800), tokens: 42000)]
+        await preview("settings-usage", nil, SettingsView(s: s, page: .usage, usage: usage))
+        await preview("settings-usage-dark", nil, dark: true, SettingsView(s: s, page: .usage, usage: usage))
+        await preview("settings-usage-empty", nil, SettingsView(s: s, page: .usage, usage: .init()))
         s.notes = [String(localized: "Reviews are always on Thursday afternoons."), String(localized: "When organizing proposals, list this week’s required changes first, group them by owner, and finish with a link to the original document.")]
         await preview("settings-notes", nil, SettingsView(s: s, page: .history))
         s.notes = []

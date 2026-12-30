@@ -120,6 +120,11 @@ struct Shot {
         return Shot(display: display, bounds: CGDisplayBounds(display), image: image, jpeg: jpeg,
                     app: app?.localizedName ?? "", pid: app?.processIdentifier ?? 0, page: page(app?.processIdentifier ?? 0), text: written(app), offers: await list, marks: marks)
     }
+    // The middle of the window in front, as the model would write it.
+    static func middle(_ shot: Shot) -> String {
+        guard let window = value(AXUIElementCreateApplication(shot.pid), kAXFocusedWindowAttribute).map({ $0 as! AXUIElement }), let frame = read(window)?.frame, frame.width > 0 else { return "500 500" }
+        return "\(Int((frame.midX - shot.bounds.minX) * 1000 / shot.bounds.width)) \(Int((frame.midY - shot.bounds.minY) * 1000 / shot.bounds.height))"
+    }
     // Chromium shows what is on a page only to those who ask for it, once for as long as the app runs, and some two seconds later.
     private static var waking = [pid_t: Task<Void, Never>]()
     private static func wake(_ app: NSRunningApplication?) async {
@@ -169,7 +174,7 @@ struct Shot {
         return focused(kAXValueAttribute) ?? ""
     }
 
-    static func open(_ name: String) async throws -> Bool {
+    static func open(_ name: String, exactly: Bool = false) async throws -> Bool {
         try Task.checkCancellation()
         let workspace = NSWorkspace.shared, files = FileManager.default
         let path = (name as NSString).expandingTildeInPath
@@ -209,7 +214,7 @@ struct Shot {
                 if partial == nil && word.contains(target) { partial = app }
             }
         }
-        guard let app = prefix ?? partial else { return false }
+        guard !exactly, let app = prefix ?? partial else { return false }
         launch(app); return true
     }
     // Opened like a document, an app passes for something Kite wants to change, and macOS warns the user.

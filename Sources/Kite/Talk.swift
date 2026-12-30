@@ -135,6 +135,9 @@ import KiteCore
                     if error is URLError { throw line.lost }
                     throw error
                 }
+                if wire == .live || row["type"] as? String == "response.done", let count = Count(row) {
+                    Task { [model = route.model] in await Usage.book.add(count, model: model) }
+                }
                 if wire == .live { live(row,event) }
                 else { try await receive(row,line,event) }
             }
@@ -152,10 +155,12 @@ import KiteCore
     // Answers every open request. False when none is waiting, so nobody will say it.
     func report(_ result: String) async throws -> Bool {
         guard let line, !pending.isEmpty else { return false }
+        // What comes in meanwhile is not done yet.
+        let done = pending
         try await refresh(line)
-        let ids = pending
+        let ids = pending.intersection(done)
         guard !ids.isEmpty else { return false }
-        pending.removeAll()
+        pending.subtract(ids)
         switch wire {
         case .live:
             let rows: [JSON] = ids.map { ["id":$0,"name":"act","response":["result":result]] }

@@ -10,7 +10,7 @@ public struct Action: Equatable, Sendable {
         // Shows something to the user and touches nothing.
         public var marks: Bool { [.point, .ring, .box, .underline, .arrow].contains(self) }
         // Safe to start before the sentence is over.
-        public var harmless: Bool { marks || [.open, .scroll, .move].contains(self) }
+        public var harmless: Bool { marks || [.open, .scroll, .move, .read, .note].contains(self) }
     }
     public let verb: Verb
     public var at: [Double], text: String

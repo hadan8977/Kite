@@ -17,6 +17,9 @@ public struct VoiceGate {
     private var paused = 0
     public init() {}
 
+    // How far a sound stands out from the room, from 0 to 1. It is on show as soon as the gate would open for it.
+    public func level(_ rms: Double) -> Double { max(0, min(1, log(rms / max(0.004, recent.min() ?? 0) / 2) / log(15))) }
+
     // Drop the tail of a cancelled utterance. A timeout avoids locking out a noisy room.
     public mutating func cut() {
         tail.removeAll(keepingCapacity: true)
@@ -94,7 +97,7 @@ public enum Command {
     }
     // Someone nodding along while Kite works. Nothing to act on.
     public static func nods(_ text: String) -> Bool {
-        let nods = ["嗯","嗯嗯","哦","好","好的","行","对","对对","ok","可以","谢谢","okay","yeah","yes","yep","right","thanks","thank you","got it","uh-huh","mm-hmm","sounds good"].map(clean)
+        let nods = ["嗯","嗯嗯","呃","um","uh","哦","好","好的","行","对","对对","ok","可以","谢谢","okay","yeah","yes","yep","right","thanks","thank you","got it","uh-huh","mm-hmm","sounds good"].map(clean)
         return text.split { "，。；！？,;!?.".contains($0) }.allSatisfy { part in
             nods.contains(clean(String(part))) || part.split(whereSeparator: \.isWhitespace).allSatisfy { nods.contains(clean(String($0))) }
         }
@@ -132,10 +135,29 @@ public enum Command {
         }
         return name.isEmpty || name.count > 24 ? nil : name
     }
-    // The first finished clause of a sentence still being spoken.
-    public static func clause(_ text: String) -> String? {
-        guard !stop(text), let end = text.firstIndex(where: { "，,。；;！".contains($0) }) else { return nil }
-        let head = String(text[..<end])
-        return clean(head).count > 2 ? head : nil
+    // Commands everybody says the same way and that mean the same in every app. The line they stand for.
+    private static let habits: [String: [String]] = [
+        "> scroll down 0.8": ["往下滚","向下滚","往下滚动","向下滚动","往下翻","往下滑","向下滑","下滑","往下拉","再往下","下一屏","scroll down","page down"],
+        "> scroll up 0.8": ["往上滚","向上滚","往上滚动","向上滚动","往上翻","往上滑","向上滑","上滑","往上拉","再往上","上一屏","scroll up","page up"],
+        "> scroll down 50": ["滚到底","滚到底部","滚到最下面","拉到底","拉到最下面","翻到底","翻到最下面","到最下面","scroll to the bottom","go to the bottom"],
+        "> scroll up 50": ["滚到顶","滚到顶部","滚到最上面","拉到顶","拉到最上面","翻到最上面","回到顶部","到最上面","scroll to the top","go to the top","back to top"],
+        "> key cmd+[": ["返回","后退","返回上一页","回到上一页","go back"], "> key cmd+]": ["前进","go forward"],
+        "> key cmd+r": ["刷新","刷新页面","刷新网页","refresh","refresh the page","reload"],
+        "> key cmd+t": ["新标签页","新建标签页","打开新标签页","开个新标签页","new tab","open a new tab"],
+        "> key cmd+w": ["关闭标签页","关掉标签页","关掉这个标签页","关闭窗口","关掉窗口","关掉这个窗口","close tab","close this tab","close the tab","close window","close this window","close the window"],
+        "> key cmd+z": ["撤销","撤回上一步","undo","undo that"], "> key shift+cmd+z": ["重做","redo"],
+        "> key cmd+a": ["全选","select all"], "> key cmd+c": ["复制","copy","copy that"], "> key cmd+v": ["粘贴","paste"], "> key cmd+s": ["保存","save","save it"],
+        "> key cmd+m": ["最小化","最小化窗口","minimize"], "> key ctrl+cmd+f": ["全屏","进入全屏","退出全屏","full screen","enter full screen","exit full screen"],
+        "> key cmd+=": ["放大","放大页面","zoom in"], "> key cmd+-": ["缩小","缩小页面","zoom out"],
+        "> run osascript -e 'set volume output volume ((output volume of (get volume settings)) + 12)'": ["大声点","声音大点","声音大一点","音量大一点","调大音量","音量调大","louder","volume up","turn it up"],
+        "> run osascript -e 'set volume output volume ((output volume of (get volume settings)) - 12)'": ["小声点","声音小点","声音小一点","音量小一点","调小音量","音量调小","quieter","volume down","turn it down"],
+        "> run osascript -e 'set volume output muted true'": ["静音","mute"], "> run osascript -e 'set volume output muted false'": ["取消静音","unmute"]
+    ]
+    private static let lines = Dictionary(uniqueKeysWithValues: habits.flatMap { line, words in words.map { (clean($0), line) } })
+    public static func instant(_ text: String) -> String? {
+        var word = clean(text)
+        for polite in ["请","帮我","麻烦","please"] where word.hasPrefix(polite) { word.removeFirst(polite.count) }
+        for polite in ["一下","吧","please"] where word.hasSuffix(polite) { word.removeLast(polite.count) }
+        return lines[word]
     }
 }

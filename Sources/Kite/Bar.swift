@@ -82,22 +82,27 @@ struct Grip: NSViewRepresentable {
     func updateNSView(_ view: Surface, context: Context) { view.action = action; view.toolTip = tip }
 }
 
-// An open microphone is a lit disc that swells with the voice. Closed, it is only an outline.
+// An open microphone is lit, and what it hears runs through it as a wave. Closed, it is only an outline.
 private struct Mic: View {
     @ObservedObject var meter: Meter
-    let live: Bool
+    let live: Bool, bars: Int
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
-        Image(systemName: live ? "mic.fill" : "mic").font(.system(size: live ? 13 : 14, weight: live ? .semibold : .medium))
-            .foregroundStyle(live ? Color.white : .primary)
-            .frame(width: 26, height: 26)
-            .background {
-                if live {
-                    Circle().fill(Guide.ink.opacity(0.28)).scaleEffect(reduced ? 1 : 1 + 0.36 * meter.level)
-                    Circle().fill(Guide.ink)
+        HStack(spacing: 0) {
+            if live {
+                HStack(spacing: 2.5) {
+                    ForEach(meter.trail.count - bars..<meter.trail.count, id: \.self) { i in
+                        Capsule().frame(width: 2.5, height: 2.5 + 15 * meter.trail[i])
+                    }
                 }
+                .animation(reduced ? nil : .easeOut(duration: 0.1), value: meter.trail)
+                .padding(.leading, 10)
             }
-            .animation(reduced ? nil : .easeOut(duration: 0.12), value: meter.level)
+            Image(systemName: live ? "mic.fill" : "mic").font(.system(size: live ? 13 : 14, weight: live ? .semibold : .medium)).frame(width: 26)
+        }
+        .foregroundStyle(live ? Color.white : .primary)
+        .frame(height: 26)
+        .background { if live { Capsule().fill(KiteMark.blue) } }
     }
 }
 
@@ -150,7 +155,7 @@ extension Session {
     nonisolated static let dot: CGFloat = 36, row: CGFloat = 44, slim: CGFloat = 280, wide: CGFloat = 380
     static let edge: CGFloat = 18, wing: CGFloat = 20, strip: CGFloat = 34
     // Room for two buttons is kept, so the text does not break anew when they change.
-    static let entry = wide - edge - wing - 8 - 2 - 2 - 60 - 10
+    static let entry = wide - edge - wing - 8 - 2 - 2 - 80 - 10
 
     // What the hands are at. The user may be talking at the same time.
     var stance: Phase { prior ?? phase }
@@ -168,8 +173,7 @@ extension Session {
     }
     var hasDraft: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var resting: Bool { compact && !busy && !live && !connecting && notice.isEmpty }
-    // The hands hold still while the user talks, and so do the wings.
-    var beat: Double? { phase == .hearing ? nil : working ? 6 : phase == .reading ? 9 : connecting ? 4 : nil }
+    var beat: Double? { working ? 6 : phase == .reading ? 9 : connecting ? 4 : nil }
     var keys: [Key] {
         if compact { return (busy && !asking ? [.stop] : []) + (live || connecting ? [.mic] : []) }
         if hasDraft { return [.send] + (live ? [.mic] : []) }
@@ -193,6 +197,8 @@ extension Session {
     var said: Said? {
         if asking { return .question(pending, phase == .hearing ? transcript : "") }
         if phase == .hearing && !transcript.isEmpty { return .user(transcript) }
+        // What was said during the work stays until the hands have read it.
+        if !added.isEmpty { return .user(added.joined(separator: "\n")) }
         return caption.isEmpty ? nil : .kite(caption)
     }
 }
@@ -224,7 +230,7 @@ struct Bar: View {
         case .pen: IconButton(symbol: "pencil", name: "Annotate Screen") { app?.annotate() }
         case .mic:
             let name: LocalizedStringKey = s.live ? "Turn Off Microphone" : s.connecting ? "Cancel" : "Turn On Microphone"
-            Button { s.toggleMic() } label: { Mic(meter: s.meter, live: s.live) }
+            Button { s.toggleMic() } label: { Mic(meter: s.meter, live: s.live, bars: s.compact && !s.working ? s.meter.trail.count : 3) }
                 .buttonStyle(TapStyle()).accessibilityLabel(name).help(name)
                 .symbolEffect(.pulse, isActive: s.connecting)
         }
@@ -258,8 +264,7 @@ struct Bar: View {
             head
             if !s.compact { field.transition(swap) }
             else if !s.resting {
-                line.font(.entry).foregroundStyle(s.working && s.phase == .hearing ? .secondary : .primary)
-                    .frame(height: Session.row).transition(swap)
+                line.font(.entry).frame(height: Session.row).transition(swap)
             }
             Spacer(minLength: 0)
             ForEach(s.keys, id: \.self) { button($0).frame(height: Session.row).transition(swap) }
@@ -313,56 +318,45 @@ private struct IconButton: View {
 
 // MARK: - Words
 
-// Words come in bursts. They are written out at an even pace, faster the further behind.
-@MainActor final class Script: ObservableObject {
-    @Published private(set) var shown = ""
-    private var text = "", pen: Task<Void, Never>?
-    var writing: Bool { shown != text }
-    func set(_ next: String) {
-        guard next != text else { return }
-        text = next
-        if !next.hasPrefix(shown) { shown = next.commonPrefix(with: shown) }
-        if previewing { shown = next }
-        guard pen == nil, writing else { return }
-        pen = Task {
-            while writing {
-                shown = String(text.prefix(shown.count + max(1, (text.count - shown.count) / 10)))
-                try? await Task.sleep(for: .milliseconds(16))
-            }
-            pen = nil
-        }
+// Words come in bursts. All that has come is laid out at once and stays where it is, and the ink runs after it: the last few letters are still settling.
+private struct Quill: TextRenderer {
+    var shown: Double
+    static let wet = 6.0
+    var animatableData: Double { get { shown } set { shown = newValue } }
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        var i = 0.0
+        for line in layout { for run in line { for letter in run {
+            let ink = min(1, (shown - i) / Self.wet)
+            guard ink > 0 else { return }
+            var context = context; context.opacity = ink
+            context.draw(letter)
+            i += 1
+        } } }
     }
 }
 
 // What is said, the user's words and Kite's, on a sheet of its own. It stands under the bar, or beside what it is about.
 struct Words: View {
     @ObservedObject var s: Session
-    @ObservedObject var script: Script
     @ObservedObject var grace: Meter
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var tall: CGFloat = 20
     @State private var hidden: Edge.Set = []
+    @State private var shown = 0.0
     // The last words stay on the glass while it fades.
     @State private var last = Session.Said.kite("")
-    static let width: CGFloat = 320
-    static func height(_ text: CGFloat, buttons: Bool) -> CGFloat { min(420, text) + 32 + (buttons ? 46 : 0) }
+    static let width: CGFloat = 320, most: CGFloat = 420
+    static func height(_ text: CGFloat, buttons: Bool) -> CGFloat { min(most, text) + 32 + (buttons ? 46 : 0) }
 
-    private var fading: AttributedString {
-        var text = AttributedString(script.shown)
-        guard script.writing, !reduced else { return text }
-        // The newest letters are still settling.
-        var end = text.endIndex
-        for step in 1...6 where end > text.startIndex {
-            let start = text.index(beforeCharacter: end)
-            text[start..<end].foregroundColor = .primary.opacity(Double(step) / 7)
-            end = start
-        }
-        return text
+    private func write(_ old: String, _ new: String) {
+        let end = Double(new.count) + Quill.wet
+        if !new.hasPrefix(old) { shown = Double(new.commonPrefix(with: old).count) }
+        withAnimation(reduced || previewing ? nil : .smooth(duration: 0.4)) { shown = end }
     }
     @ViewBuilder private func text(_ said: Session.Said) -> some View {
         switch said {
         case .user(let words): Text(words).foregroundStyle(.secondary)
-        case .kite: Text(fading).textSelection(.enabled)
+        case .kite(let words): Text(words).contentTransition(.identity).textRenderer(Quill(shown: shown)).textSelection(.enabled)
         case .question(_, let reply):
             let (act, rest) = s.question
             VStack(alignment: .leading, spacing: 6) {
@@ -390,6 +384,8 @@ struct Words: View {
                 .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize).frame(height: limit)
                 .onScrollGeometryChange(for: Edge.Set.self) { g in
                     var edges: Edge.Set = []
+                    // While the glass is still growing nothing is hidden.
+                    guard g.contentSize.height > Self.most else { return edges }
                     if g.visibleRect.minY > 1 { edges.insert(.top) }
                     if g.visibleRect.maxY < g.contentSize.height - 1 { edges.insert(.bottom) }
                     return edges
@@ -424,7 +420,8 @@ struct Words: View {
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .modifier(Chrome(radius: 22))
         .padding(Bar.inset)
-        .frame(maxHeight: .infinity, alignment: s.flipped && s.about == nil ? .bottom : .top)
+        .frame(maxHeight: .infinity, alignment: s.rising ? .bottom : .top)
         .onChange(of: s.said, initial: true) { _, now in if let now { last = now } }
+        .onChange(of: s.caption, initial: true) { old, new in if !new.isEmpty { write(old, new) } }
     }
 }
