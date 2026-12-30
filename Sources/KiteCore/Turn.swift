@@ -12,7 +12,7 @@ public enum Issue: LocalizedError {
 public struct VoiceGate {
     public enum Event { case begin(Data), more, end(Data) }
     private var tail = Data()
-    private var noise = 0.002
+    private var recent = [Double]()
     private var hot = 0, quiet = 0, length = 0
     private var paused = 0
     public init() {}
@@ -27,7 +27,9 @@ public struct VoiceGate {
     }
 
     public mutating func push(_ frame: Data, rms: Double, shortCommand: Bool = false, interrupting: Bool = false) -> Event? {
-        let loud = rms > max(0.008, noise * (length == 0 ? 3.4 : 2.2))
+        // A voice stands out against the quietest moment of the last three seconds. A fan that is switched on is soon part of the room.
+        recent.append(rms); if recent.count > 150 { recent.removeFirst() }
+        let loud = rms > max(0.004, recent.min()! * (length == 0 ? 3.2 : 2.2))
         if paused != 0 {
             quiet = loud ? 0 : quiet + 1
             if paused > 0 { paused -= 1 }
@@ -35,7 +37,6 @@ public struct VoiceGate {
             return nil
         }
         if length == 0 {
-            if !loud { noise = min(0.018, noise * 0.94 + rms * 0.06) }
             let onset = interrupting ? 5 : 2
             tail.append(frame)
             if tail.count > frame.count * (8 + onset) { tail.removeFirst(tail.count - frame.count * (8 + onset)) }
@@ -97,6 +98,11 @@ public enum Command {
         return text.split { "，。；！？,;!?.".contains($0) }.allSatisfy { part in
             nods.contains(clean(String(part))) || part.split(whereSeparator: \.isWhitespace).allSatisfy { nods.contains(clean(String($0))) }
         }
+    }
+    // A script that moves or deletes the user's own files. That is done where they can see it and take it back.
+    public static func rearranges(_ script: String) -> Bool {
+        script.contains(#/\b(mv|rm|rmdir)\s+(-\S+\s+)*["']?(~|\$HOME|\$\{HOME\}|\/Users\/[^\/\s]+)\/(Desktop|Documents|Downloads)\b/#)
+            || script.contains(#/\bcd\s+["']?(~|\$HOME|\$\{HOME\}|\/Users\/[^\/\s]+)\/(Desktop|Documents|Downloads)\b/#) && script.contains(#/\b(mv|rm|rmdir)\s+(-\S+\s+)*["']?[^\/~$\-\s"']/#)
     }
     public static func promises(_ text: String) -> Bool {
         text.contains(#/我(先|来|去|这就|马上|再)|接下来|稍等|\b(I['’]ll|I will|[Ll]et me|[Oo]ne moment)\b/#)

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import KiteCore
 import os
 
@@ -136,7 +137,8 @@ private final class Frames {
     func mic(format: AVAudioFormat, continuous: Bool, _ deliver: @escaping @MainActor (Gateway.Samples?, Double) -> Void) throws {
         shutdown()
         let node = engine.inputNode
-        try node.setVoiceProcessingEnabled(true)
+        // A microphone that exists only in software cannot hear this Mac's speakers, and the echo canceller takes the voice in it for noise.
+        try node.setVoiceProcessingEnabled(AVCaptureDevice.default(for: .audio)?.transportType != Int32(bitPattern: kAudioDeviceTransportTypeVirtual))
         let input = node.outputFormat(forBus: 0)
         let token = route
         let frames = try Frames(input, to: format, lost: { [weak self] in

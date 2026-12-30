@@ -5,6 +5,7 @@ import Foundation
     private struct Job { let command: String, output: URL, process: Process, since = ContinuousClock.now }
     // What outlives its line: cut short by a word from the user, or sent on its way with &.
     private static var left = [Job](), groups = Set<pid_t>()
+    static var busy: Bool { !left.isEmpty }
 
     // Without a free hand a command reads, makes and changes files. What it cannot do is lose them, reach the network or work other apps.
     // A screen recording is made in a folder of the system and then moved out.

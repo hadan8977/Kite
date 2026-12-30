@@ -104,6 +104,10 @@ import KiteCore
         check(!Action.weighty("版本发布") && !Action.weighty("最近删除") && Action.weighty("继续删除") && Action.weighty("保存并发布"))
         check(lines.feed("> save ~/a.md\n> key cmd+w\n> end\n") == ["> save ~/a.md\n> key cmd+w"])
         check(lines.feed("> save ~/a.html <!DOCTYPE html>", last: true) == ["> end is missing, so nothing was done"])
+        // A fan runs, someone speaks over it, and it is heard and comes to an end.
+        var room = VoiceGate(), heard = 0
+        for i in 0..<400 { switch room.push(frame, rms: (200..<240).contains(i) ? 0.1 : 0.018 + Double(i % 3) * 0.001) { case .begin: heard += 1; case .end: heard += 10; default: break } }
+        check(heard == 11)
         var script = Lines()
         check(script.feed("> run ls ~ | grep a</｜DSML｜ parameter>\n> run which a</br>\n") == ["> run ls ~ | grep a", "> run which a"])
         check(script.feed("> run ls -l > ~/a.txt\n> run\nfor i in 1 2; do\n  echo $i\ndone\n> end\n") == ["> run ls -l > ~/a.txt", "> run\nfor i in 1 2; do\n  echo $i\ndone"])
@@ -111,6 +115,8 @@ import KiteCore
         check(Action.weighty("发送(⌘↩)") && Action.weighty("Delete") && !Action.weighty("收件箱") && !Action.weighty("Sender"))
         check(Action.weighty("不允许") && Action.weighty("Don’t Allow") && Action.weighty("Allow") && !Action.weighty("Allowance"))
         check(Command.allows("send it", "Send “Hi” in Mail") && !Command.allows("send it", "Delete a.txt") && Command.allows("好", "删除"))
+        check(["mv ~/Desktop/a.txt ~/Desktop/b/", "bash -c 'rm -rf $HOME/Downloads/x'", "cd ~/Desktop && mv a.png b/", "mv \"/Users/me/Documents/a b.txt\" /tmp"].allSatisfy(Command.rearranges))
+        check(!["mv /tmp/a.gif ~/Desktop/", "cd ~/Desktop && ffmpeg -i a.mov a.gif; rm -rf /tmp/frames", "mkdir -p ~/Desktop/new", "ls ~/Desktop"].contains(where: Command.rearranges))
         check(!Action.weighty("支付渠道") && !Action.weighty("支付宝") && Action.weighty("支付 ¥128") && Action.weighty("删除记录") && Action.weighty("发布"))
         print("KiteChecks passed · audio gating, binary ASR, SSE, actions and commands")
     }

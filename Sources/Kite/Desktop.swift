@@ -49,7 +49,7 @@ struct Shot {
     private static var stirred: ContinuousClock.Instant?
     static let moved = "The user did something themselves, so this step and the rest were not done. Go on from the new screen"
     // The app in front in the last picture. Someone else may have come to the front since, and keys go wherever that is.
-    private static var seen: pid_t?
+    static var seen: pid_t?
     static func reset() { strayed = false; target = nil; seen = nil; touched = nil; doubted = nil; cutting = false }
     private static func app() -> NSRunningApplication? {
         if !strayed || target?.isTerminated != false { target = NSWorkspace.shared.frontmostApplication; strayed = false }

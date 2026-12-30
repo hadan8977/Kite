@@ -27,7 +27,7 @@ struct Memory {
     mutating func add(_ role: Memo.Role, _ text: String, scene: String = "", images: [Data] = []) {
         if text.hasPrefix("User: "), let spoken = Self.tongue(String(text.dropFirst(6))), Locale(identifier: spoken).language.languageCode != Locale(identifier: tongue).language.languageCode { tongue = spoken }
         let name = Locale(identifier: "en").localizedString(forIdentifier: tongue) ?? tongue
-        memos.append(Memo(role: role, text: text, scene: scene.isEmpty ? "" : scene + "\nWrite every > say and every mark in \(name).", images: images))
+        memos.append(Memo(role: role, text: text, scene: scene.isEmpty ? "" : scene + "\nWrite every > say, every mark and what you > wait for in \(name).", images: images))
         // Two screens are enough. Pictures that were read stay, a dozen of them.
         var screens = 2, pictures = 12
         for i in memos.indices.reversed() where !memos[i].images.isEmpty {
