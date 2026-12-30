@@ -201,6 +201,11 @@ struct SettingsView: View {
         Section {
             LabeledContent("Show") { ShortcutRow(s: s) }
             LabeledContent("Stop") { Access.control.granted ? Text("Esc Esc") : Text("⌥ Esc") }
+            Picker("Appearance", selection: $p.appearance) {
+                Text("Auto").tag(Appearance.auto)
+                Text("Light").tag(Appearance.light)
+                Text("Dark").tag(Appearance.dark)
+            }.pickerStyle(.segmented)
         }
         Section {
             SightRow(p: p)

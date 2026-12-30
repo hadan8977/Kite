@@ -65,6 +65,7 @@ final class Host<V: View>: NSHostingView<V> {
     private var drawKey: EventHotKeyRef?
     private var stopKey: EventHotKeyRef?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        session.settings.appearance.apply()
         window = Panel("Kite")
         window.becomesKeyOnlyIfNeeded = true
         host = Host(rootView: Bar(s: session))

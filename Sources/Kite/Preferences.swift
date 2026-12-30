@@ -30,7 +30,22 @@ enum Vault {
     }
 }
 
+enum Appearance: String {
+    case auto, light, dark
+
+    @MainActor func apply() {
+        switch self {
+        case .auto: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 @MainActor final class Preferences: ObservableObject {
+    @AppStorage("appearance") var appearance: Appearance = .auto {
+        didSet { appearance.apply() }
+    }
     @Published var routes = Channel.allCases.map { Route($0, $0 == .listen ? .mac : .volc) }
     @AppStorage("conversation") var conversation = false
     @AppStorage("guideOnly") var guideOnly = false

@@ -78,6 +78,10 @@
 "Allow" = "允许";
 
 "General" = "通用";
+"Appearance" = "外观";
+"Auto" = "自动";
+"Light" = "浅色";
+"Dark" = "深色";
 "Services" = "服务";
 "History" = "记录";
 "Usage" = "用量统计";
