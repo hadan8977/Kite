@@ -236,11 +236,14 @@ Looking for something or comparing versions, open every candidate and judge by i
         if clear && settings.trusting { return }
         pending = label
         lapse = !clear ? nil : Task {
-            for left in (0...60).reversed() {
-                grace.level = Double(left) / 60
-                // Nobody is hurried while they speak up or type.
-                repeat { try? await Task.sleep(for: .milliseconds(50)) } while !Task.isCancelled && (held || hasDraft || composing())
+            var left = 3.0, last = SuspendingClock.now
+            while left > 0 {
+                grace.level = left / 3
+                try? await Task.sleep(for: .milliseconds(50), tolerance: .zero)
                 if Task.isCancelled { return }
+                // Nobody is hurried while they speak up or type, or while the picture stands still.
+                if !(held || hasDraft || composing()) { left -= min(0.25, last.duration(to: .now) / .seconds(1)) }
+                last = .now
             }
             allow()
         }
