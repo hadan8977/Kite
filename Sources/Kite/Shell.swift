@@ -7,11 +7,12 @@ import Foundation
     private static var left = [Job](), groups = Set<pid_t>()
 
     // Without a free hand a command reads, makes and changes files. What it cannot do is lose them, reach the network or work other apps.
+    // A screen recording is made in a folder of the system and then moved out.
     private static var fence: String {
         let home = NSHomeDirectory()
         return """
         (version 1)(allow default)(deny network*)(deny appleevent-send)(deny lsopen)
-        (deny file-write-unlink (subpath "\(home)") (subpath "/Volumes"))(allow file-write-unlink (subpath "\(home)/Library/Caches"))(deny file-write* (subpath "/Applications") (subpath "\(home)/Applications"))
+        (deny file-write-unlink (subpath "\(home)") (subpath "/Volumes"))(allow file-write-unlink (subpath "\(home)/Library/Caches") (subpath "\(home)/Library/Group Containers/group.com.apple.screencapture"))(deny file-write* (subpath "/Applications") (subpath "\(home)/Applications"))
         (deny file-read-data (subpath "\(home)/.ssh") (subpath "\(home)/.aws") (subpath "\(home)/.gnupg") (subpath "\(home)/.netrc") (subpath "\(home)/Library/Keychains"))
         """
     }
