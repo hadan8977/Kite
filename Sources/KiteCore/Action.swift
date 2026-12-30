@@ -3,7 +3,7 @@ import Foundation
 // What a model writes back. Plain text is speech. A line that opens with ">" is one action.
 public struct Action: Equatable, Sendable {
     public enum Verb: String, Sendable {
-        case open, read, save, mv, rm, click, pick, double, triple, right, move, drag, scroll, type, key
+        case open, read, save, mv, rm, run, click, pick, double, triple, right, move, drag, scroll, type, key
         case point, ring, box, underline, arrow
         case say, ask, wait, think, done, note, remember, forget
         public var usesMouse: Bool { [.click, .pick, .double, .triple, .right, .move, .drag, .scroll].contains(self) }
@@ -56,10 +56,11 @@ public struct Action: Equatable, Sendable {
         // Only coordinates leave separators behind. "> type ," means the comma, and a bare "> type" the space it trimmed away.
         var text = (numbers == 0 ? rest : rest.drop { ") ，,\t".contains($0) }).trimmingCharacters(in: .whitespaces)
         if verb == .type && text.isEmpty { text = " " }
-        for (a, b) in [("\"", "\""), ("“", "”"), ("「", "」")] where text.count > 1 && text.hasPrefix(a) && text.hasSuffix(b) {
+        for (a, b) in [("\"", "\""), ("“", "”"), ("「", "」")] where verb != .run && text.count > 1 && text.hasPrefix(a) && text.hasSuffix(b) {
             text = String(text.dropFirst().dropLast())
         }
-        if text.isEmpty && [.open, .read, .save, .mv, .rm, .type, .key, .say, .ask, .note, .remember, .forget].contains(verb) { return nil }
+        if text.isEmpty && [.open, .read, .save, .mv, .rm, .run, .type, .key, .say, .ask, .note, .remember, .forget].contains(verb) { return nil }
+        if verb == .run { text = text.trimmingCharacters(in: .newlines) }
         action.text = verb == .type || verb == .save && !text.contains("\n") ? text.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\t", with: "\t") : text
         return action
     }
@@ -95,7 +96,7 @@ public struct Action: Equatable, Sendable {
     }
 }
 
-// Cuts a stream into lines. A file in the making comes out as one piece.
+// Cuts a stream into lines. A file or a script in the making comes out as one piece.
 public struct Lines {
     private var rest = "", thinking = false, call = "", file: [String]?
     public init() {}
@@ -105,10 +106,11 @@ public struct Lines {
         rest += text
         var parts = rest.split(separator: "\n", omittingEmptySubsequences: false)
         rest = last ? "" : String(parts.removeLast())
-        return parts.compactMap { take(String($0)) } + (last && file != nil ? ["> end is missing, so nothing was saved"] : [])
+        return parts.compactMap { take(String($0)) } + (last && file != nil ? ["> end is missing, so nothing was done"] : [])
     }
     private mutating func take(_ part: String) -> String? {
-        let line = part.trimmingCharacters(in: .whitespaces)
+        // Some models close a line with a tag of their own.
+        let line = part.trimmingCharacters(in: .whitespaces).replacing(#/^([>＞].*?)(<\/(br|parameter|invoke|\s*｜DSML｜[^>]*)>)+$/#) { String($0.output.1) }
         if file != nil {
             guard line.wholeMatch(of: #/[>＞]\s*end/#) != nil else { file?.append(part); return nil }
             defer { file = nil }
@@ -134,7 +136,7 @@ public struct Lines {
             let values = call.matches(of: #/parameter name="(?<name>\w+)"[^>]*>(?<value>(?s:.*?))<\/(｜DSML｜\s*)?parameter>/#).map(\.output).filter { $0.name != "action" }.map(\.value)
             return "> \(verb) " + values.joined(separator: verb == "save" ? "\n" : " ")
         }
-        if Action.parse(line)?.verb == .save { file = [line]; return nil }
+        if Action.parse(line)?.verb == .save || line.wholeMatch(of: #/[>＞]\s*run/#) != nil { file = [line]; return nil }
         return line.isEmpty ? nil : line
     }
 }

@@ -178,6 +178,7 @@ struct Shot {
             // Folders and documents open. Programs and scripts do not run from a line of text.
             let file = URL(fileURLWithPath: path), kind = UTType(filenameExtension: file.pathExtension)
             guard directory.boolValue || kind?.conforms(to: .content) == true && kind?.conforms(to: .script) == false && !files.isExecutableFile(atPath: path) else { return false }
+            if file.pathExtension.lowercased() == "app" { launch(file); return true }
             return workspace.open(file)
         }
         if let url = URL(string: name), let scheme = url.scheme?.lowercased() {

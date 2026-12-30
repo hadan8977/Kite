@@ -189,7 +189,9 @@
 "While working" = "干活时";
 "Never" = "从不";
 "Answers and annotations only" = "只回答和标注";
-"Send and delete without asking" = "发送和删除不再确认";
+"Never ask" = "从不询问";
+"Running %@" = "运行 %@";
+"Let commands delete, go online and control apps until this is done?" = "这件事做完之前，允许命令删除、联网和控制其他 App？";
 "Act while I speak" = "边说边做";
 "Permissions" = "权限";
 "Channel" = "用途";

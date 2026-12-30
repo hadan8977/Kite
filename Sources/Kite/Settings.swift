@@ -140,7 +140,7 @@ struct SettingsView: View {
         Section {
             SightRow(p: p)
             Toggle("Answers and annotations only", isOn: $p.guideOnly)
-            Toggle("Send and delete without asking", isOn: $p.trusting).disabled(p.guideOnly)
+            Toggle("Never ask", isOn: $p.trusting).disabled(p.guideOnly)
             Toggle("Act while I speak", isOn: $p.early).disabled(p.guideOnly || p.conversation || !p.asr.wire.streaming)
             Toggle("Read aloud", isOn: $p.readAloud).disabled(!p.tts.ready && !p.readAloud)
         }
