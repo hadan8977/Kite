@@ -3,7 +3,6 @@ import SwiftUI
 // Two wings joined at the waist. `flap` turns them about that joint, in degrees; zero is the logo.
 struct KiteMark: Shape {
     static let blue = Color(red: 0.122, green: 0.42, blue: 1)
-    static let logo = KiteMark().path(in: CGRect(x: 0, y: 0, width: 100, height: 100)).cgPath
     var flap = 0.0
     var animatableData: Double { get { flap } set { flap = newValue } }
 
@@ -22,15 +21,13 @@ struct KiteMark: Shape {
     private static let large = wing(50, size: 40, angle: 33, width: 0.62)
     private static let small = wing(42.25, size: 30, angle: -18, width: 0.5)
     private static let waist = CGPoint(x: 46.946, y: 69.925)
-    private static let fit: CGAffineTransform = {
-        let box = large.boundingBoxOfPath.union(small.boundingBoxOfPath), k = 92 / max(box.width, box.height)
-        return CGAffineTransform(translationX: 50, y: 50).scaledBy(x: k, y: k).translatedBy(x: -box.midX, y: -box.midY)
-    }()
+    private static let box = large.boundingBoxOfPath.union(small.boundingBoxOfPath)
 
     func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width, rect.height) / 100
-        let seat = Self.fit.concatenating(CGAffineTransform(translationX: rect.midX - 50 * scale, y: rect.midY - 50 * scale)
-            .scaledBy(x: scale, y: scale))
+        let scale = 0.92 * min(rect.width, rect.height) / max(Self.box.width, Self.box.height)
+        let seat = CGAffineTransform(translationX: rect.midX, y: rect.midY)
+            .scaledBy(x: scale, y: scale)
+            .translatedBy(x: -Self.box.midX, y: -Self.box.midY)
         func turned(_ degrees: Double) -> CGAffineTransform {
             CGAffineTransform(translationX: Self.waist.x, y: Self.waist.y).rotated(by: degrees * .pi / 180)
                 .translatedBy(x: -Self.waist.x, y: -Self.waist.y).concatenating(seat)

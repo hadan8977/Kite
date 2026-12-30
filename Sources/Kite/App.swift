@@ -10,16 +10,15 @@ let previewing = false
 
 final class Panel: NSPanel {
     override var canBecomeKey: Bool { !ignoresMouseEvents }
-    override var canBecomeMain: Bool { false }
-    convenience init(_ name: String, _ frame: CGRect = .zero) {
+    convenience init(_ name: LocalizedStringResource, _ frame: CGRect = .zero, shadowless: Bool = true) {
         self.init(contentRect: frame, styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
-        title = name
+        title = String(localized: name)
         level = .floating
         hidesOnDeactivate = false
+        if shadowless { hasShadow = false }
         isOpaque = false
         backgroundColor = .clear
         collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
-        isReleasedWhenClosed = false
     }
 }
 
@@ -38,7 +37,6 @@ final class Host: NSHostingView<Bar> {
     }
 
     let session = Session()
-    private var focus = 0
     private var item: NSStatusItem?
     let menu = NSMenu()
     private var takeover: Any?
@@ -49,48 +47,43 @@ final class Host: NSHostingView<Bar> {
     var host: Host!
     private var pane: NSWindow?
     private var tour: Tour?
-    private var services: [Route] = []
     private var restoreBar = false
     private var previousApp: NSRunningApplication?
     private var marker: Panel?
+    private var guides = [Guide]()
     private var ink: Panel?
     private var anchor = CGPoint.zero
     private var avoid = CGRect.null
     private var hideMarker: Task<Void, Never>?
     private var hotkey: EventHotKeyRef?
+    private var drawKey: EventHotKeyRef?
     private var stopKey: EventHotKeyRef?
-    private var observers: [Any] = []
-    private func makeBar() -> Bar {
-        Bar(s: session, focus: focus, toggle: { [weak self] in self?.toggle() }, present: { [weak self] in self?.present() })
-    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         window = Panel("Kite")
-        window.hasShadow = false
         window.becomesKeyOnlyIfNeeded = true
-        host = Host(rootView: makeBar())
+        host = Host(rootView: Bar(s: session))
         host.sizingOptions = []
         window.contentView = host
+        Desktop.passThrough = { [weak self] active in
+            self?.window.ignoresMouseEvents = active
+        }
+        Desktop.showHand = { [weak self] in self?.hand($0) }
         session.layout = { [weak self] in self?.resize() }
         session.composing = { [weak self] in
             (self?.window.firstResponder as? NSTextView)?.hasMarkedText() ?? false
         }
         session.openSettings = { [weak self] in self?.settings($0) }
-        session.showMarker = { [weak self] in self?.point($0) }
+        session.showMarker = { [weak self] in self?.point($0, on: $1) }
         session.clearMarker = { [weak self] in self?.clear() }
-        session.releaseKeyboard = { [weak self] in
-            guard let self else { return false }
-            if self.window.isKeyWindow { self.yieldKey() }
-            return !self.window.isKeyWindow
-        }
-        session.draw = { [weak self] in self?.annotate() }
-        session.center = { [weak self] in self?.centerBar() }
+        session.endInk = { [weak self] in self?.endInk() }
+        session.releaseKeyboard = { [weak self] in self?.yieldKey() ?? false }
         #if DEBUG
         if let path = ProcessInfo.processInfo.environment["KITE_PREVIEW_DIR"] {
             Task { await snapshot(path) }
             return
         }
         #endif
-        session.watchAudio()
+        session.watchAudio(); session.watch()
         window.delegate = self
         installMenu()
         installKeys()
@@ -98,7 +91,10 @@ final class Host: NSHostingView<Bar> {
             anchor = NSPointFromString(saved)
             resize()
         } else { centerBar() }
-        if UserDefaults.standard.bool(forKey: "welcomed") { window.orderFrontRegardless() } else { welcome() }
+        if UserDefaults.standard.bool(forKey: "welcomed") {
+            shortcutNotice()
+            window.orderFrontRegardless()
+        } else { welcome() }
     }
 
     // The anchor is the top centre of the glass with its margin, wherever the window extends from it.
@@ -135,18 +131,17 @@ final class Host: NSHostingView<Bar> {
         let size = session.size
         // Grow at once, shrink after the glass has finished leaving.
         let room = CGSize(width: max(size.width, held.width), height: max(size.height, held.height))
-        held = room
         place(room)
         settle?.cancel()
         guard room != size else { return }
         settle = Task {
             try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled, !dragging else { return }
-            held = size
             place(size)
         }
     }
     private func place(_ size: CGSize) {
+        held = size
         guard let area else { return }
         let w = size.width + Bar.inset * 2, h = size.height + Bar.inset * 2
         let at = pinned(area)
@@ -168,58 +163,68 @@ final class Host: NSHostingView<Bar> {
         }
         frame.origin.x.round(); frame.origin.y.round()
         if frame != window.frame { window.setFrame(frame, display: true) }
+        if let ink, let drawing = session.drawing {
+            drawing.bar = frame.intersection(ink.frame).offsetBy(dx: -ink.frame.minX, dy: -ink.frame.minY)
+        }
         // A submitted text command should give the keyboard back immediately.
-        if session.compact, window.isKeyWindow, session.phase == .thinking || session.phase == .acting { yieldKey() }
+        if session.compact, session.working { yieldKey() }
     }
-    private func yieldKey() {
+    @discardableResult private func yieldKey() -> Bool {
+        guard window.isKeyWindow else { return true }
         window.orderOut(nil)
         window.orderFrontRegardless()
+        return !window.isKeyWindow
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) {
         guard window != nil else { return }
-        if session.busy { session.stop("屏幕变了") }
+        if session.busy { session.stop("Display changed") }
+        session.screen.stop()
+        session.syncScreen()
         dragging = false
         clear(); endInk(); resize()
     }
     func applicationWillTerminate(_ notification: Notification) {
         if pane != nil { session.settings.commit() }
-        session.endSession()
+        session.rest()
     }
 
     @objc func toggle() {
         if window.isVisible, !session.compact { fold() } else { present() }
     }
     func summon() {
+        if session.recorder == .listening { session.recorder = .idle; return }
         if let tour, tour.step == 0 { withAnimation(.spring(duration: 0.4)) { tour.step = 1 }; return }
-        if window.isKeyWindow, !session.compact { if !session.composing() { fold() } } else { present() }
+        if window.isKeyWindow, !session.compact { fold() } else { present() }
     }
     private func fold() {
+        guard !session.composing() else { return }
         session.compact = true
         resize()
-        if window.isKeyWindow { yieldKey() }
+        yieldKey()
+        ink?.makeKey()
     }
     func windowDidResignKey(_ notification: Notification) {
-        guard notification.object as? NSWindow === window, !session.compact, !session.hasDraft else { return }
+        if notification.object as? NSWindow === pane { session.recorder = .idle }
+        guard notification.object as? NSWindow === window, ink == nil, !session.compact, !session.hasDraft else { return }
         session.compact = true
         resize()
     }
     @objc func present() {
-        if let pane { NSApp.activate(); pane.makeKeyAndOrderFront(nil); return }
-        endInk()
+        if let pane { NSApp.activate(ignoringOtherApps: true); pane.makeKeyAndOrderFront(nil); return }
         dragging = false
+        session.hidden = false
         session.compact = false
-        focus += 1
-        host.rootView = makeBar()
+        host.rootView.focus += 1
         resize()
         window.makeKeyAndOrderFront(nil)
     }
     @objc func hide() {
         dragging = false
         endInk()
-        session.endSession()
+        session.rest()
         window.orderOut(nil)
     }
-    @objc func voice() { window.orderFrontRegardless(); session.toggleMic() }
+    @objc func voice() { session.hidden = false; window.orderFrontRegardless(); session.toggleMic() }
     @objc func cancel() {
         if ink != nil { endInk() }
         else if session.busy || session.connecting { session.stop() }
@@ -229,8 +234,8 @@ final class Host: NSHostingView<Bar> {
     @objc func general() { settings(.general) }
     @objc func recent() { settings(.history) }
     func settings(_ page: Session.Page) {
-        if let pane { NSApp.activate(); pane.makeKeyAndOrderFront(nil); return }
-        if !session.busy { open(settingsWindow(page)) }
+        if pane != nil { present() }
+        else if !session.busy { open(settingsWindow(page)) }
     }
     func settingsWindow(_ page: Session.Page) -> NSWindow {
         let tabs = NSTabViewController()
@@ -238,70 +243,74 @@ final class Host: NSHostingView<Bar> {
         let lane: Channel = page == .service ? session.servicePage : .decide
         for page in Session.Page.allCases {
             let view = NSHostingController(rootView: SettingsView(s: session, page: page, lane: lane))
-            view.title = page.rawValue
+            view.title = page.name
+            view.sizingOptions = .preferredContentSize
             let tab = NSTabViewItem(viewController: view)
-            tab.image = NSImage(systemSymbolName: page.symbol, accessibilityDescription: nil)
+            // The system paints a chosen tab in its accent, and blue belongs to the logo.
+            tab.image = NSImage(systemSymbolName: page.symbol, accessibilityDescription: page.name)?.withSymbolConfiguration(.init(paletteColors: [.labelColor]))
             tabs.addTabViewItem(tab)
         }
         tabs.selectedTabViewItemIndex = Session.Page.allCases.firstIndex(of: page) ?? 0
         let pane = NSWindow(contentViewController: tabs)
         pane.styleMask = [.titled,.closable]
         pane.toolbarStyle = .preference
+        pane.toolbar?.displayMode = .iconOnly
         return pane
     }
     private func welcome() {
         let tour = Tour()
         let pane = NSWindow(contentRect: NSRect(origin: .zero, size: Welcome.size),
                             styleMask: [.titled,.closable,.fullSizeContentView], backing: .buffered, defer: false)
-        pane.title = "Kite"
+        pane.title = String(localized: "Kite")
         pane.titleVisibility = .hidden
         pane.titlebarAppearsTransparent = true
         pane.isMovableByWindowBackground = true
-        pane.contentView = NSHostingView(rootView: Welcome(tour: tour, p: session.settings, shortcut: session.shortcut) { [weak self, weak pane] in
+        let view = NSHostingView(rootView: Welcome(tour: tour, p: session.settings, s: session) { [weak self, weak pane] in
             pane?.close()
             // The first thing to try needs no key: Return opens Finder.
-            self?.session.draft = "打开访达"
+            self?.session.draft = String(localized: "Open Finder")
             self?.present()
         })
+        view.safeAreaRegions = []
+        pane.contentView = view
         self.tour = tour
         open(pane)
-        restoreBar = true
     }
     private func open(_ pane: NSWindow) {
-        if session.live || session.connecting { session.toggleMic() }
-        clear()
-        services = session.settings.minds
+        endInk()
         previousApp = NSWorkspace.shared.frontmostApplication
-        restoreBar = window.isVisible
+        restoreBar = tour != nil || window.isVisible
+        // Half a service typed in is no service, so nothing goes out meanwhile.
+        session.rest()
         window.orderOut(nil)
         pane.delegate = self
         pane.isReleasedWhenClosed = false
         pane.center()
         self.pane = pane
-        NSApp.activate()
-        pane.makeKeyAndOrderFront(nil)
+        present()
     }
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, closing === pane else { return }
         pane = nil
-        if tour != nil { tour = nil; UserDefaults.standard.set(true, forKey: "welcomed") }
+        session.recorder = .idle
         let failure = session.settings.commit()
-        if session.settings.minds != services { session.forgetContext() }
         if session.phase == .failed { session.closeResult() }
+        if tour != nil { tour = nil; UserDefaults.standard.set(true, forKey: "welcomed"); shortcutNotice() }
         if NSApp.isActive { previousApp?.activate() }
         previousApp = nil
-        if restoreBar { window.orderFrontRegardless() }
-        restoreBar = false
+        if restoreBar { session.hidden = false; window.orderFrontRegardless() }
         if let failure { session.flash(failure) } else { session.layout() }
     }
 
     func installMenu() {
-        let main = NSMenu(), edits = NSMenu(title: "编辑")
-        for (title, name, key) in [("撤销","undo:","z"),("剪切","cut:","x"),("复制","copy:","c"),
-                                   ("粘贴","paste:","v"),("全选","selectAll:","a")] {
-            edits.addItem(withTitle: title, action: Selector(name), keyEquivalent: key)
+        let main = NSMenu(), edits = NSMenu(title: String(localized: "Edit"))
+        let items: [(LocalizedStringResource,String,String)] = [("Undo","undo:","z"),("Cut","cut:","x"),("Copy","copy:","c"),
+                                                               ("Paste","paste:","v"),("Select All","selectAll:","a"),("Close","performClose:","w")]
+        for (title, name, key) in items {
+            edits.addItem(withTitle: String(localized: title), action: Selector(name), keyEquivalent: key)
         }
-        main.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edits
+        edits.addItem(withTitle: String(localized: "Settings…"), action: #selector(general), keyEquivalent: ",").target = self
+        main.addItem(withTitle: edits.title, action: nil, keyEquivalent: "").submenu = edits
         NSApp.mainMenu = main
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         menu.autoenablesItems = false
@@ -317,39 +326,70 @@ final class Host: NSHostingView<Bar> {
             return true
         }
         image.isTemplate = color == nil
-        image.accessibilityDescription = "Kite"
+        image.accessibilityDescription = String(localized: "Kite")
         return image
     }
-    private static let quiet = mark(nil), listening = mark(NSColor(Stroke.ink))
+    private static let quiet = mark(nil), listening = mark(NSColor(Guide.ink))
     func status() {
         guard let button = item?.button else { return }
         let image = session.live ? Self.listening : Self.quiet
         if button.image !== image { button.image = image }
-        let tip = ink != nil ? "标注" : session.status
+        let tip = ink != nil ? String(localized: "Annotating") : session.status
         if button.toolTip != tip { button.toolTip = tip }
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        func add(_ title: String, _ action: Selector, _ enabled: Bool = true, key: String = "", with flags: NSEvent.ModifierFlags = .command) {
-            let row = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        func add(_ title: LocalizedStringResource, _ action: Selector, _ enabled: Bool = true, key: String = "", with flags: NSEvent.ModifierFlags = .command) {
+            let row = menu.addItem(withTitle: String(localized: title), action: action, keyEquivalent: key)
             row.target = self; row.isEnabled = enabled; row.keyEquivalentModifierMask = flags
+            if action == #selector(toggle) { row.allowsAutomaticKeyEquivalentLocalization = false }
         }
-        if ink != nil { add("结束标注", #selector(endInk)); return }
+        if ink != nil { add("End Annotation", #selector(endInk)); return }
         let free = pane == nil, ready = free && !session.busy
         let open = window.isVisible && !session.compact
-        add(open ? "收起" : "唤起", #selector(toggle), key: session.shortcut ? " " : "", with: .option)
-        add(session.live ? "关闭麦克风" : session.connecting ? "取消连接" : "开启语音", #selector(voice), free)
-        if session.busy { add("停止", #selector(cancel)) }
+        let shortcut = session.shortcut
+        add(open ? "Collapse" : "Show", #selector(toggle), key: shortcut?.equivalent ?? "", with: shortcut?.flags ?? [])
+        add(session.live ? "Turn Off Microphone" : session.connecting ? "Cancel Connection" : "Turn On Microphone", #selector(voice), free)
+        if session.busy { add("Stop", #selector(cancel)) }
         menu.addItem(.separator())
-        add("标注屏幕", #selector(annotate), ready)
-        add("本次记录", #selector(recent), ready)
-        add("设置…", #selector(general), ready, key: ",")
+        add("Annotate Screen", #selector(annotate), free && (!session.busy || session.phase == .hearing), key: drawKey == nil ? "" : "d", with: .option)
+        add("Session History", #selector(recent), ready)
+        add("Settings…", #selector(general), ready, key: ",")
         menu.addItem(.separator())
-        add("移回顶部", #selector(centerBar))
-        add("隐藏", #selector(hide), free)
-        menu.addItem(withTitle: "退出 Kite", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        add("Move to Top", #selector(centerBar))
+        add("Hide", #selector(hide), free)
+        menu.addItem(withTitle: String(localized: "Quit Kite"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 
+    private func shortcutNotice() {
+        guard session.shortcut == nil else { return }
+        session.caption = String(localized: "\(Shortcut.saved.label) unavailable")
+        session.recovery = .open(.general)
+        session.phase = .failed
+        session.layout()
+    }
+    private func register(_ shortcut: Shortcut) -> Bool {
+        if hotkey != nil, shortcut == session.shortcut { return true }
+        var next: EventHotKeyRef?
+        let status = RegisterEventHotKey(UInt32(shortcut.code), shortcut.carbonFlags,
+            EventHotKeyID(signature: 0x4B495445, id: 1), GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &next)
+        guard status == noErr, let next else { return false }
+        if let hotkey { UnregisterEventHotKey(hotkey) }
+        hotkey = next
+        session.shortcut = shortcut
+        return true
+    }
+    private func record(_ event: NSEvent) {
+        guard !event.isARepeat else { return }
+        if Int(event.keyCode) == kVK_Escape { session.recorder = .idle; return }
+        guard let shortcut = Shortcut.read(event) else { NSSound.beep(); return }
+        guard register(shortcut) else { session.recorder = .rejected; return }
+        shortcut.save()
+        session.recorder = .idle
+    }
+    @objc private func keyboardChanged(_ notification: Notification) {
+        session.shortcut = session.shortcut.map { Shortcut(code: $0.code, flags: $0.flags) }
+    }
     func installKeys() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
@@ -360,22 +400,38 @@ final class Host: NSHostingView<Bar> {
             DispatchQueue.main.async { [id = key.id] in
                 guard let app = NSApp.delegate as? App else { return }
                 if id == 1 { app.summon() }
+                else if id == 3 { app.annotate() }
                 else if app.watchingInput { app.cancel() }
             }
             return noErr
         }, 1, &type, nil, nil)
-        session.shortcut = RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey),
-            EventHotKeyID(signature: 0x4B495445, id: 1), GetApplicationEventTarget(), 0, &hotkey) == noErr
-        if !session.shortcut { session.flash("⌥ 空格已被占用") }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
-            guard let self, event.keyCode == 53, !self.session.composing(),
+        if !register(.saved) { session.shortcut = nil }
+        if RegisterEventHotKey(UInt32(kVK_ANSI_D), UInt32(optionKey),
+            EventHotKeyID(signature: 0x4B495445, id: 3), GetApplicationEventTarget(), 0, &drawKey) != noErr { drawKey = nil }
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)),
+                                               name: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil)
+        _ = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if self.session.recorder == .listening, self.pane?.isKeyWindow == true {
+                self.record(event)
+                return nil
+            }
+            guard !self.session.composing(),
                   event.window === self.window || self.ink != nil else { return event }
-            self.cancel(); return nil
-        }) { observers.append(local) }
+            if let drawing = self.session.drawing, event.charactersIgnoringModifiers == "z",
+               event.modifierFlags.intersection([.command, .control, .shift, .option]) == .command, !drawing.marks.isEmpty {
+                drawing.marks.removeLast()
+                return nil
+            }
+            guard event.keyCode == 53 else { return event }
+            self.cancel()
+            return nil
+        }
     }
 
     // Global input is observed only while there is something to take over.
-    private var watchingInput: Bool { session.busy || session.connecting || ink != nil }
+    private var escaped: ContinuousClock.Instant?
+    private var watchingInput: Bool { session.busy || session.connecting || ink != nil || marker != nil }
     private func watch() {
         guard !previewing else { return }
         guard watchingInput != (takeover != nil) else { return }
@@ -388,77 +444,111 @@ final class Host: NSHostingView<Bar> {
             }
             return
         }
-        if AXIsProcessTrusted() { session.stopShortcut = "Esc" }
+        if AXIsProcessTrusted() { session.stopShortcut = String(localized: "Esc Esc") }
         else {
             let registered = RegisterEventHotKey(UInt32(kVK_Escape), UInt32(optionKey),
                 EventHotKeyID(signature: 0x4B495445, id: 2), GetApplicationEventTarget(), 0, &stopKey)
-            session.stopShortcut = registered == noErr ? "⌥ Esc" : ""
+            session.stopShortcut = registered == noErr ? String(localized: "⌥ Esc") : ""
         }
-        let flags: NSEvent.EventTypeMask = [.keyDown,.leftMouseDown,.rightMouseDown,.scrollWheel,.mouseMoved]
+        let flags: NSEvent.EventTypeMask = [.keyDown,.leftMouseDown,.rightMouseDown,.otherMouseDown,.scrollWheel,.mouseMoved]
         takeover = NSEvent.addGlobalMonitorForEvents(matching: flags) { [weak self] event in
             guard let self, self.watchingInput else { return }
-            let escape = event.type == .keyDown && event.keyCode == 53
-            if !escape {
-                guard self.ink == nil, self.session.steering else { return }
-                if event.type == .scrollWheel && !event.momentumPhase.isEmpty { return }
-                if event.type == .mouseMoved {
-                    guard self.session.phase == .acting, hypot(event.deltaX, event.deltaY) > 5,
-                          !self.window.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation) else { return }
-                }
-            }
             guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Desktop.stamp else { return }
-            if escape { self.cancel() } else { self.session.stop("已接管") }
+            if event.type == .scrollWheel, self.marker != nil { self.clear(); self.resize() }
+            guard self.session.busy || self.session.connecting || self.ink != nil else { return }
+            // One Esc is for the app in front. Two within a second are for Kite.
+            if event.type == .keyDown, event.keyCode == 53, !event.isARepeat {
+                if let last = self.escaped, last.duration(to: .now) < .seconds(1) { self.escaped = nil; self.cancel(); return }
+                self.escaped = .now
+            }
+            // The pointer is the user's own. Only their work in the same app makes Kite let go for a moment.
+            if self.ink == nil, event.type != .scrollWheel || event.momentumPhase.isEmpty { Desktop.meet(event) }
         }
     }
 
     @objc func annotate() {
-        guard !session.busy, ink == nil, let screen = window.screen ?? NSScreen.main else { return }
+        guard pane == nil, ink == nil, !session.busy || session.phase == .hearing,
+              let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? window.screen,
+              let drawing = Drawing(screen) else { return }
         clear()
-        if session.live || session.connecting { session.toggleMic() }
-        window.orderOut(nil)
+        session.drawing = drawing
         let panel = Panel("Kite Ink", screen.visibleFrame)
-        panel.hasShadow = false
-        panel.contentView = NSHostingView(rootView: Ink { [weak self] in self?.endInk() })
+        panel.level = NSWindow.Level(rawValue: window.level.rawValue - 1)
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.contentView = NSHostingView(rootView: Ink(drawing: drawing, toolsAtTop: window.frame.midY < screen.visibleFrame.midY) { [weak self] in self?.endInk() })
         ink = panel
-        panel.makeKeyAndOrderFront(nil)
-        status(); watch()
+        panel.orderFrontRegardless()
+        present()
     }
     @objc func endInk() {
         guard let ink else { return }
         ink.orderOut(nil)
         self.ink = nil
-        window.orderFrontRegardless(); status(); watch()
+        session.drawing = nil
+        status(); watch()
     }
-    func point(_ mark: Guide) {
-        clear()
-        let top = NSScreen.screens.first?.frame.maxY ?? 0
-        let at = CGPoint(x:mark.from.x,y:top-mark.from.y)
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(at) }) else { return }
+    // Kite's own pointer is a small window, so moving it draws nothing else. It rests beside the target:
+    // browsers ignore a click where another window is on top. The glass steps aside for the same reason.
+    private lazy var pointer: Panel = {
+        let panel = Panel("Kite Hand", CGRect(x: 0, y: 0, width: 40, height: 40))
+        panel.ignoresMouseEvents = true
+        panel.level = .screenSaver
+        panel.contentView = NSHostingView(rootView: Pointer().frame(width: 40, height: 40, alignment: .topLeading).offset(x: -1, y: -1))
+        return panel
+    }()
+    private func hand(_ point: CGPoint?) {
+        guard let point else {
+            if pointer.isVisible { pointer.orderOut(nil); avoid = .null; resize() }
+            return
+        }
+        if !pointer.isVisible {
+            pointer.setFrameOrigin(CGPoint(x: window.frame.midX, y: window.frame.midY))
+            pointer.orderFrontRegardless()
+        }
+        let top = NSScreen.screens.first?.frame.maxY ?? 0, at = CGPoint(x: point.x, y: top - point.y)
+        if window.frame.contains(at) { avoid = CGRect(x: at.x - 40, y: at.y - 40, width: 80, height: 80); resize() }
+        NSAnimationContext.runAnimationGroup {
+            $0.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
+            $0.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            pointer.animator().setFrame(CGRect(x: at.x + 1, y: at.y - 41, width: 40, height: 40), display: false)
+        }
+    }
+    func point(_ mark: Guide, on display: CGDirectDisplayID) {
+        guard let screen = NSScreen.screens.first(where: { $0.cgDirectDisplayID == display }) else { return }
         let area = screen.frame
-        var local = mark
-        let delta = CGPoint(x:area.minX,y:top-area.maxY)
-        local.from.x -= delta.x; local.from.y -= delta.y
-        local.to.x -= delta.x; local.to.y -= delta.y
-        let box = mark.bounds
-        avoid = CGRect(x:box.minX, y:top-box.maxY, width:box.width,height:box.height).insetBy(dx:-40,dy:-40)
+        if session.screen.marked != display { clear() }
+        if mark.style == .point { guides.removeAll { $0.style == .point } }
+        guides.append(mark)
+        if guides.count > 6 { guides.removeFirst() }
+        let box = guides.reduce(CGRect.null) { $0.union($1.bounds) }
+        avoid = CGRect(x:area.minX+box.minX, y:area.maxY-box.maxY, width:box.width,height:box.height).insetBy(dx:-40,dy:-40)
         resize()
         let frame = window.frame
         let obstruction = CGRect(x:frame.minX-area.minX,y:area.maxY-frame.maxY,width:frame.width,height:frame.height)
-        let panel = Panel("Kite Marker",area)
-        panel.hasShadow = false
-        panel.ignoresMouseEvents = true
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue - 1)
-        panel.contentView = NSHostingView(rootView: Hint(guide: local, avoid: obstruction,
-            origin: window.isVisible && obstruction.intersects(CGRect(origin: .zero, size: area.size)) ? CGPoint(x: obstruction.midX, y: obstruction.midY) : nil))
-        panel.orderFrontRegardless()
-        marker = panel
+        let hint = Hint(guides: guides, avoid: window.isVisible ? obstruction : .null)
+        if let view = marker?.contentView as? NSHostingView<Hint> {
+            view.rootView = hint
+        } else {
+            let panel = Panel("Kite Marker",area)
+            panel.ignoresMouseEvents = true
+            panel.level = .popUpMenu
+            panel.contentView = NSHostingView(rootView: hint)
+            panel.orderFrontRegardless()
+            marker = panel
+            session.screen.marked = display
+            watch()
+        }
+        hideMarker?.cancel()
         hideMarker = Task {
-            try? await Task.sleep(for: .milliseconds(mark.click ? 260 : 5000))
+            try? await session.screen.change(since: .now, after: .seconds(5), within: .seconds(30))
             if !Task.isCancelled, session.phase != .confirm { clear(); resize() }
         }
     }
     func clear() {
+        if marker != nil { session.screen.marked = nil; session.syncScreen() }
         hideMarker?.cancel(); marker?.orderOut(nil); marker = nil
+        guides = []
         avoid = .null
+        watch()
     }
 }

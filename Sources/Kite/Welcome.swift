@@ -4,56 +4,78 @@ import SwiftUI
 
 // Three steps: press the shortcut, connect one provider, open the permissions.
 struct Welcome: View {
-    static let size = CGSize(width: 400, height: 480)
+    static let size = CGSize(width: 440, height: 480)
     @ObservedObject var tour: Tour
     @ObservedObject var p: Preferences
-    var shortcut: Bool
+    @ObservedObject var s: Session
     var finish: () -> Void
     @State private var flap = -16.0
     @Environment(\.accessibilityReduceMotion) private var reduced
     private func next() {
         if tour.step == 2 { finish() } else { withAnimation(reduced ? nil : .spring(duration: 0.4)) { tour.step += 1 } }
     }
-    private func title(_ text: String) -> some View {
+    private func title(_ text: LocalizedStringKey) -> some View {
         Text(text).font(.system(size: 22, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 28).padding(.top, 48)
+            .padding(.leading, 30).padding(.top, 48)
     }
 
-    private struct Cap: View {
-        let text: String
-        var width: CGFloat = 60
-        var body: some View {
-            Text(text).font(.system(size: 19, weight: .medium)).frame(width: width, height: 54)
-                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(.primary.opacity(0.12)) }
-        }
+    private func keyCap(_ text: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        return Text(text).font(.system(size: 19, weight: .medium)).frame(width: text.count > 1 ? 128 : 60, height: 54)
+            .background(.primary.opacity(0.05), in: shape).overlay { shape.strokeBorder(.primary.opacity(0.12)) }
     }
     private var hello: some View {
         VStack(spacing: 0) {
             KiteMark(flap: reduced ? 0 : flap).fill(KiteMark.blue).frame(width: 132, height: 132)
                 .onAppear { withAnimation(.spring(duration: 0.9, bounce: 0.55).delay(0.15)) { flap = 0 } }
-            if shortcut {
-                Button(action: next) { HStack(spacing: 8) { Cap(text: "⌥"); Cap(text: "空格", width: 128) } }
-                    .buttonStyle(.plain).padding(.top, 48).accessibilityLabel("按 ⌥ 空格唤起 Kite")
+            if let shortcut = s.shortcut {
+                Button(action: next) {
+                    HStack(spacing: 8) {
+                        ForEach(shortcut.symbols, id: \.self) { keyCap($0) }
+                        keyCap(shortcut.name)
+                    }
+                }
+                .buttonStyle(.plain).padding(.top, 48).accessibilityLabel("Press \(shortcut.spoken) to show Kite")
+                Text("Press to show Kite").font(.entry).foregroundStyle(.secondary).padding(.top, 18)
+            } else {
+                ShortcutRow(s: s).padding(.top, 48)
             }
-            Text(shortcut ? "按一下，唤起 Kite" : "Kite 在菜单栏").font(.entry).foregroundStyle(.secondary).padding(.top, 18)
         }
         .frame(maxHeight: .infinity).padding(.top, 28)
     }
 
+    // Most people pick a name and paste a key. Addresses and formats wait behind 自定义.
+    private var custom: Bool { p.brain.provider == .custom }
     private var service: some View {
         VStack(spacing: 0) {
             HStack {
-                title("接入服务")
-                Templates(lane: .decide, apply: p.adopt).padding(.top, 48).padding(.trailing, 24)
+                title("Connect a service")
+                let mode: LocalizedStringKey = custom ? "Back" : "Custom"
+                Button(mode) { p.adopt(custom ? .volc : .custom) }
+                    .buttonStyle(.plain).font(.label).foregroundStyle(.secondary).padding(.top, 52).padding(.trailing, 30)
             }
-            Form { ServiceForm(p: p, lane: .decide, setup: true) }
+            if !custom {
+                LazyVGrid(columns: Array(repeating: GridItem(spacing: 8), count: 3), spacing: 8) {
+                    ForEach(Provider.groups.joined().filter { $0.supports(.decide) }, id: \.self) { provider in
+                        let on = p.brain.provider == provider
+                        Button(provider.name) { p.adopt(provider) }
+                            .buttonStyle(PillStyle(solid: on)).accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }.padding(.horizontal, 20).padding(.top, 24)
+            }
+            Form {
+                if custom { ServiceForm(p: p, lane: .decide, setup: true) }
+                else { Section { KeyRow(p: p, lane: 1) } }
+            }
         }
     }
     private var access: some View {
         VStack(spacing: 0) {
-            title("打开权限")
-            Form { AccessRows(p: p, receiver: p.brain.receiver) }
+            title("Grant access")
+            Form {
+                Section { Toggle("Screen awareness", isOn: $p.vision) }
+                Section { AccessRows() }
+            }
         }
     }
 
@@ -71,12 +93,12 @@ struct Welcome: View {
             HStack(spacing: 7) {
                 ForEach(0..<3) { Circle().fill(.primary.opacity($0 == tour.step ? 0.8 : 0.16)).frame(width: 6, height: 6) }
                 Spacer()
-                Button(tour.step == 2 ? "开始" : tour.step == 1 && !(p.asr.ready || p.brain.ready) ? "跳过" : "继续", action: next)
+                let nextStep: LocalizedStringKey = tour.step == 2 ? "Start" : tour.step == 1 && !p.brain.ready ? "Skip" : "Continue"
+                Button(nextStep, action: next)
                     .buttonStyle(PillStyle(solid: true)).frame(width: 88).keyboardShortcut(.defaultAction)
             }.padding(.leading, 30).padding([.trailing, .bottom], 20).padding(.top, 12)
         }
         .frame(width: Self.size.width, height: Self.size.height)
         .background(Color(nsColor: .windowBackgroundColor))
-        .ignoresSafeArea()
     }
 }

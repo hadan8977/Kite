@@ -50,6 +50,8 @@ struct PillStyle: ButtonStyle {
     }
 }
 
+@MainActor private var app: App? { NSApp.delegate as? App }
+
 // Drags the panel from anywhere on its glass. The wings also take a click.
 struct Grip: NSViewRepresentable {
     var tip: String?
@@ -57,10 +59,9 @@ struct Grip: NSViewRepresentable {
     final class Surface: NSView {
         var action: (() -> Void)?
         private var down = NSPoint.zero, origin = NSPoint.zero, dragged = false
-        private var app: App? { NSApp.delegate as? App }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) {
-            down = NSEvent.mouseLocation; origin = window?.frame.origin ?? .zero; dragged = false
+            down = NSEvent.mouseLocation; dragged = false
         }
         override func mouseDragged(with event: NSEvent) {
             let p = NSEvent.mouseLocation
@@ -82,30 +83,41 @@ struct Grip: NSViewRepresentable {
     func updateNSView(_ view: Surface, context: Context) { view.action = action; view.toolTip = tip }
 }
 
+// An open microphone is a lit disc that swells with the voice. Closed, it is only an outline.
+private struct Mic: View {
+    @ObservedObject var meter: Meter
+    let live: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+        Image(systemName: live ? "mic.fill" : "mic").font(.system(size: live ? 13 : 14, weight: live ? .semibold : .medium))
+            .foregroundStyle(live ? Color.white : .primary)
+            .frame(width: 26, height: 26)
+            .background {
+                if live {
+                    Circle().fill(Guide.ink.opacity(0.28)).scaleEffect(reduced ? 1 : 1 + 0.36 * meter.level)
+                    Circle().fill(Guide.ink)
+                }
+            }
+            .animation(reduced ? nil : .easeOut(duration: 0.12), value: meter.level)
+    }
+}
+
 // The logo is the status: wings open with the voice, beat while working, fold on failure.
 private struct Wings: View {
     @ObservedObject var meter: Meter
     let phase: Session.Phase
-    let connecting: Bool
+    let beat: Double?
+    let tile: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
-    private var beat: Double? {
-        switch phase {
-        case .thinking, .acting: 6
-        case .reading: 9
-        default: connecting ? 4 : nil
-        }
-    }
-    private var pose: Double {
-        switch phase {
+    var body: some View {
+        let pose: Double = switch phase {
         case .confirm: 8
         case .failed: -11
         default: reduced ? 0 : 15 * meter.level
         }
-    }
-    var body: some View {
         TimelineView(.animation(minimumInterval: 1/30, paused: beat == nil || reduced)) { clock in
             let time = clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000)
-            KiteMark(flap: beat.map { reduced ? 6 : 1 + 9 * sin(time * $0) } ?? pose).fill(.primary)
+            KiteMark(flap: beat.map { reduced ? 6 : 1 + 9 * sin(time * $0) } ?? pose).fill(tile ? Color(white: 0.07) : .primary)
         }
         .animation(reduced ? nil : .easeOut(duration: 0.12), value: pose)
         .animation(reduced ? nil : .spring(duration: 0.3), value: beat == nil)
@@ -115,38 +127,35 @@ private struct Wings: View {
 // MARK: - Layout
 
 @MainActor private enum Ruler {
-    private static var memo: [String: CGSize] = [:]
-    static func size(_ text: String, width: CGFloat = 2000, font: CGFloat = 15, weight: NSFont.Weight = .regular) -> CGSize {
-        let key = "\(width) \(font) \(text)"
-        if let known = memo[key] { return known }
-        let style = NSMutableParagraphStyle()
-        style.lineSpacing = 4
-        let box = (text as NSString).boundingRect(with: CGSize(width: width, height: 4000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: NSFont.systemFont(ofSize: font, weight: weight), .paragraphStyle: style])
-        if memo.count > 60 { memo.removeAll() }
+    private static var memo: [Font: [String: CGSize]] = [:]
+    static func size(_ text: String, font: Font = .entry, width: CGFloat? = nil, leading: CGFloat = 4) -> CGSize {
+        let key = "\(width ?? 0) \(leading) \(text)"
+        if let known = memo[font]?[key] { return known }
+        let view = Text(text).font(font).lineSpacing(leading)
+            .fixedSize(horizontal: width == nil, vertical: true).frame(width: width)
+        let box = NSHostingView(rootView: view).fittingSize
         let size = CGSize(width: ceil(box.width), height: ceil(box.height) + 2)
-        memo[key] = size
+        if memo[font, default: [:]].count > 60 { memo[font] = [:] }
+        memo[font, default: [:]][key] = size
         return size
     }
 }
 
 extension Session {
-    enum Key: Hashable { case act(String), copy, send, stop, close, mic }
+    enum Key: Hashable { case act(Remedy), copy, send, stop, close, pen, mic }
     struct Pose: Equatable { let size: CGSize, keys: [Key], winged: Bool, phase: Phase, lean: CGFloat }
-    static let dot: CGFloat = 36, row: CGFloat = 44, wide: CGFloat = 340, page: CGFloat = 380
+    nonisolated static let dot: CGFloat = 36, row: CGFloat = 44, wide: CGFloat = 340, page: CGFloat = 380
     // Wings, titles and body text share one left edge.
     static let edge: CGFloat = 18, wing: CGFloat = 20
 
     var status: String {
-        if !notice.isEmpty { return notice }
+        if !notice.isEmpty && !working && phase != .confirm { return notice }
         switch phase {
-        case .idle: return connecting ? "正在连接" : live ? "在听" : "待机"
-        case .hearing: return "在听"
-        case .thinking: return sharing.isEmpty ? "在想" : "在看\(sharing)"
-        case .acting: return "在操作"
-        case .confirm: return "等你确认"
-        case .reading: return "在回答"
+        case .idle: return connecting ? String(localized: "Connecting") : live ? String(localized: "Listening") : String(localized: "Idle")
+        case .hearing: return String(localized: "Listening")
+        case .thinking, .acting: return doing
+        case .confirm: return pending
+        case .reading: return String(localized: "Responding")
         case .failed: return caption
         }
     }
@@ -154,62 +163,75 @@ extension Session {
     var resting: Bool { compact && phase == .idle && !live && !connecting && caption.isEmpty && notice.isEmpty }
     // The wings leave the field to the words, and come back when they have something to say.
     var winged: Bool { compact || phase != .idle || live || connecting }
-    var spoken: String { phase == .hearing ? transcript : "" }
-
-    // One line stays in the row. Anything longer unrolls beneath it.
-    var line: String {
-        if phase == .confirm { return pending }
-        if !notice.isEmpty { return notice }
-        if !caption.isEmpty { return prose.isEmpty ? caption : question }
-        return spoken.isEmpty && !sharing.isEmpty ? "在看\(sharing)" : spoken
-    }
-    // Above a longer answer the row holds what was asked.
-    private var question: String { transcript.isEmpty ? history.first { $0.result == caption }?.request ?? "" : transcript }
-    var titled: Bool { phase == .confirm || !caption.isEmpty && !prose.isEmpty }
-    var prose: String {
-        if phase == .confirm {
-            return compact ? details : [pending, details].filter { !$0.isEmpty }.joined(separator: "\n")
-        }
-        if caption.isEmpty { return !compact && hasDraft ? spoken : "" }
-        return compact && !caption.contains("\n") && Ruler.size(caption).width <= 240 ? "" : caption
-    }
+    var working: Bool { phase == .thinking || phase == .acting }
+    var beat: Double? { working ? 6 : phase == .reading ? 9 : connecting ? 4 : nil }
+    var wordFont: Font { phase == .confirm ? .lead : .entry }
     var keys: [Key] {
         var keys: [Key] = []
         if phase == .failed {
-            if let recovery, recovery != .edit || compact && hasDraft { keys.append(.act(recovery.title)) }
-        } else if !caption.isEmpty {
-            if !spokenRequest.isEmpty && !hasDraft { keys.append(.act("转为指令")) }
-            keys.append(.copy)
-        }
+            if let recovery, recovery != .edit || compact && hasDraft { keys.append(.act(recovery)) }
+        } else if phase != .confirm && !caption.isEmpty { keys.append(.copy) }
         if !compact && hasDraft { keys.append(.send) }
         if busy && phase != .confirm { keys.append(.stop) }
         if compact && !busy && !caption.isEmpty { keys.append(.close) }
+        if !compact && phase == .idle && !connecting && draft.isEmpty && caption.isEmpty && notice.isEmpty && drawing == nil { keys.append(.pen) }
         if live || connecting || (!compact && !hasDraft) { keys.append(.mic) }
         return keys
     }
 
-    private var rowWidth: CGFloat {
-        if resting { return Self.dot }
-        if !compact || !spoken.isEmpty { return Self.wide }
-        let text = line.isEmpty ? 0 : Ruler.size(line).width + 6
-        return keys.reduce(Self.edge + Self.wing + 8 + text + (keys.isEmpty ? Self.edge : 10)) { width, key in
-            if case .act(let title) = key { return width + Ruler.size(title, font: 13, weight: .medium).width + 18 }
+    // Include the gaps on both sides of the text and the spacer before the keys.
+    var controls: CGFloat {
+        let buttons = keys
+        let sides = Self.edge + (winged ? Self.wing + 8 + 2 : 0) + 2 + (buttons.isEmpty ? Self.edge : 10)
+        return buttons.reduce(sides) { width, key in
+            if case .act(let remedy) = key { return width + max(28, Ruler.size(remedy.title, font: .label).width + 16) + 2 }
             return width + 30
         }
     }
-    var proseHeight: CGFloat {
-        guard !prose.isEmpty else { return 0 }
-        return phase == .confirm ? min(116, Ruler.size(prose, width: Self.wide - Self.edge * 2, font: 17, weight: .semibold).height)
-            : min(260, Ruler.size(prose, width: Self.page - Self.edge * 2).height)
+    var words: (line: String, prose: String) {
+        let occupied = controls
+        func fits(_ text: String, in width: CGFloat = Session.wide) -> Bool {
+            !text.contains(where: \.isNewline) && Ruler.size(text, font: wordFont).width <= width - occupied
+        }
+        let free = compact || draft.isEmpty
+        if working {
+            if free && fits(doing, in: caption.isEmpty ? Self.wide : Self.page) { return (doing, caption) }
+            return ("", caption.isEmpty ? doing : doing + "\n" + caption)
+        }
+        if phase == .confirm { return compact && fits(pending) ? (pending, "") : ("", pending) }
+        if phase == .hearing { return free && fits(transcript) ? (transcript, "") : ("", transcript) }
+        if !notice.isEmpty {
+            let answer = caption == notice ? "" : caption
+            return free && fits(notice, in: answer.isEmpty ? Self.wide : Self.page) ? (notice, answer) : ("", notice)
+        }
+        if !compact { return ("", caption) }
+        if fits(caption) { return (caption, "") }
+        if phase == .failed { return ("", caption) }
+        let request = transcript.isEmpty ? history.first { $0.result == caption }?.request ?? "" : transcript
+        return (request != caption && fits(request, in: Self.page) ? request : "", caption)
+    }
+    // A draft too long for one line goes on below it.
+    private func entry(_ width: CGFloat) -> CGFloat {
+        compact || draft.isEmpty ? Self.row : max(Self.row, min(170, Ruler.size(draft, width: width - controls, leading: 0).height) + 22)
+    }
+    func proseHeight(_ text: String) -> CGFloat {
+        guard !text.isEmpty else { return 0 }
+        let screen = app?.window?.screen ?? NSScreen.main
+        let limit = min(420, floor((screen?.visibleFrame.height ?? 700) * 0.6))
+        return min(limit, Ruler.size(text, font: wordFont, width: Self.page - Self.edge * 2).height)
     }
     var size: CGSize {
-        var size = CGSize(width: rowWidth, height: resting ? Self.dot : Self.row)
-        if proseHeight > 0 { size.height += proseHeight + 18 }
-        if phase == .confirm { size.width = max(size.width, Self.wide); size.height += 46 }
-        else if proseHeight > 0 { size.width = Self.page }
-        return size
+        if resting { return CGSize(width: Self.dot, height: Self.dot) }
+        let (line, prose) = words
+        let height = proseHeight(prose)
+        var width = Self.wide
+        if height > 0 || !compact && entry(width) > Self.row { width = Self.page }
+        else if compact && phase != .hearing && phase != .reading && phase != .confirm {
+            width = controls + (line.isEmpty ? 0 : Ruler.size(line).width)
+        }
+        return CGSize(width: width, height: entry(width) + (height > 0 ? height + 18 : 0) + (phase == .confirm ? 46 : 0))
     }
-    var pose: Pose { Pose(size: size, keys: keys, winged: winged, phase: phase, lean: lean) }
+    func pose(_ size: CGSize) -> Pose { Pose(size: size, keys: keys, winged: winged, phase: phase, lean: lean) }
 }
 
 // MARK: - Bar
@@ -219,9 +241,8 @@ struct Bar: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @FocusState private var focused: Bool
     @State private var copied = false
-    var focus: Int
-    var toggle: () -> Void
-    var present: () -> Void
+    @State private var hidden: Edge.Set = []
+    var focus = 0
     static let inset: CGFloat = 10
     // Old words leave before new ones arrive.
     private var swap: AnyTransition {
@@ -235,95 +256,126 @@ struct Bar: View {
         focused = false
         s.submit()
     }
-    private func act() {
-        if s.phase == .failed {
-            let editing = s.recovery == .edit
-            s.recover()
-            if editing { present() }
-        } else if !s.composing() {
-            s.draft = s.spokenRequest; s.closeResult(); present()
-        }
+    private func recover() {
+        let editing = s.recovery == .edit
+        s.recover()
+        if editing { app?.present() }
     }
 
-    private func icon(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> some View {
+    private func icon(_ symbol: String, _ name: LocalizedStringKey, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).contentTransition(.symbolEffect(.replace)) }
             .buttonStyle(TapStyle()).accessibilityLabel(name).help(name)
     }
     @ViewBuilder private func button(_ key: Session.Key) -> some View {
         switch key {
-        case .act(let title):
-            Button(action: act) { Text(title).font(.label).padding(.horizontal, 8) }.buttonStyle(TapStyle())
+        case .act(let remedy):
+            Button(action: recover) { Text(remedy.title).font(.label).padding(.horizontal, 8) }.buttonStyle(TapStyle())
         case .copy:
-            icon(copied ? "checkmark" : "square.on.square", "复制") {
+            icon(copied ? "checkmark" : "square.on.square", "Copy") {
                 NSPasteboard.general.clearContents()
                 copied = NSPasteboard.general.setString(s.caption, forType: .string)
             }
-        case .send: icon("arrow.up", "发送", submit)
-        case .stop: icon("stop.fill", s.stopShortcut.isEmpty ? "停止" : "停止 \(s.stopShortcut)") { s.stop() }
-        case .close: icon("xmark", "关闭") { s.closeResult() }
+        case .send: icon("arrow.up", "Send", submit)
+        case .stop: icon("stop.fill", s.stopShortcut.isEmpty ? "Stop" : "Stop \(s.stopShortcut)") { s.stop() }
+        case .close: icon("xmark", "Close") { s.closeResult() }
+        case .pen: icon("pencil", "Annotate Screen") { app?.annotate() }
         case .mic:
-            icon(s.live ? "mic.fill" : "mic", s.live ? "关闭麦克风" : s.connecting ? "取消" : "开启语音") { s.toggleMic() }
-                .foregroundStyle(s.live ? Stroke.ink : Color.primary)
+            let name: LocalizedStringKey = s.live ? "Turn Off Microphone" : s.connecting ? "Cancel" : "Turn On Microphone"
+            Button { s.toggleMic() } label: { Mic(meter: s.meter, live: s.live) }
+                .buttonStyle(TapStyle()).accessibilityLabel(name).help(name)
                 .symbolEffect(.pulse, isActive: s.connecting)
         }
     }
 
     private var head: some View {
         let side = s.resting ? (Session.dot - Session.wing) / 2 : Session.edge
-        return Button(action: toggle) {
-            Wings(meter: s.meter, phase: s.phase, connecting: s.connecting)
+        return Button { app?.toggle() } label: {
+            Wings(meter: s.meter, phase: s.phase, beat: s.beat, tile: s.resting)
                 .frame(width: Session.wing, height: Session.wing)
                 .padding(.leading, side).padding(.trailing, 8)
                 .frame(height: s.resting ? Session.dot : Session.row)
         }
         .buttonStyle(.plain)
-        .overlay(Grip(tip: s.resting && s.shortcut ? "⌥ 空格" : nil, action: toggle).accessibilityHidden(true))
-        .accessibilityLabel(s.compact ? "唤起 Kite" : "收起").accessibilityValue(s.status)
+        .overlay(Grip(tip: s.resting ? s.shortcut?.label : nil) { app?.toggle() }.accessibilityHidden(true))
+        .accessibilityLabel(s.compact ? Text("Show Kite") : Text("Collapse")).accessibilityValue(s.status)
+        .accessibilityHint(Text(s.shortcut?.spoken ?? ""))
         .transition(swap)
     }
-    private var field: some View {
-        let hint = !s.notice.isEmpty ? s.notice : s.spoken.isEmpty ? "想做什么" : String(s.spoken.suffix(18))
-        return TextField("", text: $s.draft, prompt: Text(hint))
+    private func field(_ line: String) -> some View {
+        let idle = s.phase != .hearing && !s.working && s.notice.isEmpty
+        return TextField("", text: $s.draft, axis: .vertical).lineLimit(1...9)
             .textFieldStyle(.plain).font(.entry).tint(.primary)
+            .background(alignment: .leading) {
+                if s.draft.isEmpty {
+                    Text(idle ? String(localized: "What can I do?") : line).font(.entry).foregroundStyle(idle ? .secondary : .primary).fixedSize()
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             .focused($focused).onSubmit(submit).onAppear { focused = true }
-            .accessibilityLabel("指令")
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                // The editor of a field that grows would go on breaking lines at its first width.
+                guard let editor = app?.window.firstResponder as? NSTextView else { return }
+                editor.setFrameSize(NSSize(width: width, height: editor.frame.height))
+                editor.textContainer?.size.width = width
+            }
+            .accessibilityLabel("Command")
             .transition(swap)
     }
     private var row: some View {
-        HStack(spacing: 2) {
+        let line = s.words.line
+        return HStack(alignment: .top, spacing: 2) {
             if s.winged { head }
-            if !s.compact { field }
-            else if !s.line.isEmpty {
-                Text(s.line).font(.entry).lineLimit(1).truncationMode(s.titled ? .tail : .head)
-                    .foregroundStyle(s.titled ? .secondary : .primary)
+            if !s.compact { field(line).padding(.vertical, 11).frame(width: s.size.width - s.controls).frame(minHeight: Session.row) }
+            else if !line.isEmpty {
+                Text(line).font(s.wordFont).fixedSize().foregroundStyle(.primary).frame(height: Session.row)
                     .allowsHitTesting(false).contentTransition(.identity).id(s.phase).transition(swap)
             }
             Spacer(minLength: 0)
-            ForEach(s.keys, id: \.self) { button($0).transition(swap) }
+            ForEach(s.keys, id: \.self) { button($0).frame(height: Session.row).transition(swap) }
         }
         .padding(.leading, s.winged ? 0 : Session.edge).padding(.trailing, s.keys.isEmpty ? 0 : 10)
-        .frame(height: s.resting ? Session.dot : Session.row)
+        .frame(minHeight: s.resting ? Session.dot : Session.row)
     }
-    @ViewBuilder private var sheet: some View {
-        let asking = s.phase == .confirm
-        if asking || !s.prose.isEmpty {
+    @ViewBuilder private func sheet(width: CGFloat) -> some View {
+        let asking = s.phase == .confirm, hearing = s.phase == .hearing, prose = s.words.prose
+        if asking || !prose.isEmpty {
             VStack(spacing: 0) {
-                if !s.prose.isEmpty {
-                    ScrollView {
-                        Text(s.prose).font(asking ? .lead : .entry).lineSpacing(4).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                if !prose.isEmpty {
+                    ScrollViewReader { reader in
+                        ScrollView {
+                            Text(prose).font(s.wordFont).lineSpacing(4).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).id("words")
+                        }
+                        .defaultScrollAnchor(hearing ? .bottom : .top)
+                        .defaultScrollAnchor(.top, for: .alignment)
+                        .onChange(of: prose) { _, _ in if hearing { reader.scrollTo("words", anchor: .bottom) } }
                     }
-                    .scrollBounceBehavior(.basedOnSize).frame(height: s.proseHeight)
+                    // With a mouse attached the system keeps a bar on show, and takes its width from the text.
+                    .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize).frame(height: s.proseHeight(prose))
+                    .onScrollGeometryChange(for: Edge.Set.self) { g in
+                        var edges: Edge.Set = []
+                        if g.visibleRect.minY > 0 { edges.insert(.top) }
+                        if g.visibleRect.maxY < g.contentSize.height { edges.insert(.bottom) }
+                        return edges
+                    } action: { _, edges in hidden = edges }
+                    .mask {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [hidden.contains(.top) ? .clear : .black, .black], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                            Color.black
+                            LinearGradient(colors: [.black, hidden.contains(.bottom) ? .clear : .black], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                        }
+                    }
+                    .id(hearing)
                     .padding(.horizontal, Session.edge).padding(.bottom, 18)
                 }
                 if asking {
                     HStack(spacing: 8) {
-                        Button("取消") { s.stop("已取消") }.buttonStyle(PillStyle())
-                        Button("允许一次") { s.allow() }.buttonStyle(PillStyle(solid: true))
+                        Button("Cancel") { s.stop("Canceled") }.buttonStyle(PillStyle())
+                        Button("Allow") { s.allow() }.buttonStyle(PillStyle(solid: true))
                     }.padding(.horizontal, 12).padding(.bottom, 12)
                 }
             }
-            .frame(width: s.size.width).id(asking).transition(swap)
+            .frame(width: width).id(asking).transition(swap)
         }
     }
 
@@ -331,19 +383,26 @@ struct Bar: View {
         let size = s.size, top = !s.flipped
         // One plate of glass. A constant canvas is pinned to its anchor while the window changes around it.
         VStack(spacing: 0) {
-            if top { row; sheet } else { sheet; row }
+            if top { row; sheet(width: size.width) } else { sheet(width: size.width); row }
         }
         .frame(width: size.width, height: size.height, alignment: top ? .top : .bottom)
         .background(Grip())
         .clipShape(RoundedRectangle(cornerRadius: s.resting ? 18 : 22, style: .continuous))
+        // Glass dims whatever sits on it, so at rest the wings get the icon's white tile and stay legible on any desktop.
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white)
+                .strokeBorder(.black.opacity(0.1), lineWidth: 0.5)
+                .shadow(color: .black.opacity(0.22), radius: 5, y: 2).opacity(s.resting ? 1 : 0)
+        }
         .modifier(Chrome(radius: s.resting ? 18 : 22))
         .offset(x: s.lean)
-        .frame(width: 480, height: 480, alignment: top ? .top : .bottom)
-        .animation(reduced ? nil : .spring(duration: 0.3, bounce: 0.16), value: s.pose)
+        .frame(width: 480, height: 540, alignment: top ? .top : .bottom)
+        .animation(reduced ? nil : .spring(duration: 0.3, bounce: 0.16), value: s.pose(size))
         .geometryGroup()
         .offset(x: s.shift)
         .padding(.vertical, Self.inset)
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: top ? .top : .bottom)
+        .onChange(of: s.status) { _, _ in app?.status() }
         .onChange(of: size) { _, _ in s.layout() }
         .onChange(of: focus) { _, _ in focused = true }
         .onChange(of: s.compact) { _, small in if small { focused = false } }

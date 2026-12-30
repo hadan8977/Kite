@@ -2,9 +2,8 @@ import SwiftUI
 import KiteCore
 
 extension Gateway {
-    static func models(_ route: Route, using client: URLSession = session) async throws -> [String] {
-        try route.validate(listing: true)
-        guard var url = URLComponents(string: route.endpoint) else { throw Issue.service("检查服务地址") }
+    static func models(_ route: Route) async throws -> [String] {
+        var url = try route.validate(listing: true)
         // Catalogs are HTTP resources on the same host. No guessed fallback hosts.
         url.scheme = "https"
         var path = url.path
@@ -24,20 +23,19 @@ extension Gateway {
         var names = Set<String>(), cursors = Set<String>()
         repeat {
             try Task.checkCancellation()
-            guard let endpoint = url.url else { throw Issue.service("检查服务地址") }
-            var req = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
-            route.authorize(&req)
-            let (bytes, response) = try await client.data(for: req)
+            guard let endpoint = url.url else { throw Issue.service("Check the service address") }
+            let req = route.authorizedRequest(endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
+            let (bytes, response) = try await session.data(for: req)
             switch (response as? HTTPURLResponse)?.statusCode {
-            case 401: throw Issue.service("检查密钥")
-            case 403: throw Issue.service("密钥没有读取模型的权限")
-            case 404,405: throw Issue.service("该地址未提供模型列表")
-            default: try check(response, name: "模型列表")
+            case 401: throw Issue.service("Check the API key")
+            case 403: throw Issue.service("This API key can’t list models")
+            case 404,405: throw Issue.service("No model list at this address")
+            default: try check(response, name: String(localized: "the model list"))
             }
             let object = try JSONSerialization.jsonObject(with: bytes)
             let page = object as? JSON ?? [:], output = page["output"] as? JSON
             let rows = page["data"] ?? page["models"] ?? output?["models"] ?? object
-            guard let items = rows as? [Any] else { throw Issue.service("无法读取模型列表") }
+            guard let items = rows as? [Any] else { throw Issue.service("Couldn’t read the model list") }
             for item in items {
                 let row = item as? JSON ?? [:]
                 let value = row["id"] ?? row["model_id"] ?? row["model"] ?? row["name"] ?? item
@@ -57,7 +55,7 @@ extension Gateway {
             guard !items.isEmpty, cursors.insert(cursor.value ?? "").inserted else { break }
             url.queryItems = [cursor]
         } while true
-        guard !names.isEmpty else { throw Issue.service("没有可用模型") }
+        guard !names.isEmpty else { throw Issue.service("No models available") }
         return names.sorted()
     }
 }
@@ -67,22 +65,20 @@ struct ModelList: View {
     @Binding var model: String
     @State private var open = false
     @State private var search = ""
-    @State private var models = [String]()
-    @State private var error = ""
+    @State private var result: Result<[String], Error>?
 
     var body: some View {
-        Button("选择…") { search = ""; models = []; error = ""; open = true }
-            .fixedSize().disabled(route.endpoint.isEmpty).accessibilityLabel("获取模型列表")
+        Button("Choose") { search = ""; result = nil; open = true }
+            .fixedSize().disabled(route.endpoint.isEmpty).accessibilityLabel("Get model list")
             .popover(isPresented: $open) {
                 VStack {
-                    if !error.isEmpty {
-                        Text(error)
-                    } else if models.isEmpty {
-                        ProgressView("正在获取模型").controlSize(.small)
-                    } else {
-                        TextField("搜索模型", text: $search).textFieldStyle(.roundedBorder)
+                    switch result {
+                    case .failure(let error)?: Text((error as? Issue)?.errorDescription ?? String(localized: "Couldn’t load models. Enter a model ID."))
+                    case nil: ProgressView("Loading models").controlSize(.small)
+                    case .success(let models)?:
+                        TextField("Search models", text: $search).textFieldStyle(.roundedBorder)
                         let matches = models.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }
-                        if matches.isEmpty { Text("没有匹配的模型").foregroundStyle(.secondary) }
+                        if matches.isEmpty { Text("No matching models").foregroundStyle(.secondary) }
                         else {
                             List(matches, id: \.self) { id in
                                 Button {
@@ -90,7 +86,7 @@ struct ModelList: View {
                                     open = false
                                 } label: {
                                     HStack {
-                                        Text(id).lineLimit(1).truncationMode(.middle)
+                                        Text(id).fixedSize(horizontal: false, vertical: true)
                                         Spacer()
                                         if id == model { Image(systemName: "checkmark") }
                                     }.contentShape(Rectangle())
@@ -104,9 +100,9 @@ struct ModelList: View {
                     do {
                         let ids = try await Gateway.models(route)
                         try Task.checkCancellation()
-                        models = ids
+                        result = .success(ids)
                     } catch where !Task.isCancelled {
-                        self.error = (error as? Issue)?.errorDescription ?? "获取失败，可手动填写"
+                        result = .failure(error)
                     } catch {}
                 }
             }

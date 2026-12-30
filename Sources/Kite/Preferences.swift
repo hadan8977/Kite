@@ -18,26 +18,22 @@ enum Vault {
     static func save(_ key: String, _ value: String) throws {
         var q = query(key)
         let bytes = [kSecValueData as String: Data(value.utf8)]
-        var status: OSStatus
-        if value.isEmpty {
-            status = SecItemDelete(q as CFDictionary)
-            if status == errSecItemNotFound { return }
-        } else {
-            status = SecItemUpdate(q as CFDictionary, bytes as CFDictionary)
-            if status == errSecItemNotFound {
-                q.merge(bytes) { _, new in new }
-                status = SecItemAdd(q as CFDictionary, nil)
-            }
+        var status = value.isEmpty ? SecItemDelete(q as CFDictionary) : SecItemUpdate(q as CFDictionary, bytes as CFDictionary)
+        if status == errSecItemNotFound {
+            if value.isEmpty { return }
+            q.merge(bytes) { _, new in new }
+            status = SecItemAdd(q as CFDictionary, nil)
         }
-        guard status == errSecSuccess else { throw Issue.hint("钥匙串写入失败（\(status)）") }
+        guard status == errSecSuccess else { throw Issue.hint("Couldn’t save to Keychain (\(Int(status)))") }
     }
 }
 
 @MainActor final class Preferences: ObservableObject {
-    @Published var routes = Channel.allCases.map { Route($0) }
+    @Published var routes = Channel.allCases.map { Route($0, $0 == .listen ? .mac : .volc) }
     @AppStorage("conversation") var conversation = false
     @AppStorage("guideOnly") var guideOnly = false
-    @AppStorage("vision") var vision = false
+    @AppStorage("sight") var vision = true
+    @AppStorage("watch") var watch = true
     @AppStorage("readAloud") var readAloud = false
     @AppStorage("early") var early = true
     private(set) var loadingKeys: Task<Void, Never>?
@@ -58,17 +54,19 @@ enum Vault {
         if let data = prefs.data(forKey: "services") {
             let saved = Self.restore(data)
             routes = saved.routes
-            if saved.removed.contains(.decide) { vision = false }
             if saved.removed.contains(.speak) { readAloud = false }
             if saved.removed.contains(.talk) { conversation = false }
-        } else if let old = prefs.string(forKey: "model"), !old.isEmpty { routes[1].model = old }
-        let accounts = routes.map(\.account)
+        } else if let old = prefs.string(forKey: "model"), !old.isEmpty {
+            routes[0] = Route(.listen, .volc)
+            routes[1].model = old
+        }
+        let accounts = routes.filter { $0.wire != .mac }.map { ($0.channel.index, $0.account) }
         loadingKeys = Task {
-            let keys = await Task.detached(priority: .userInitiated) { accounts.map(Vault.load) }.value
-            for i in routes.indices {
-                guard vault[accounts[i]] == nil else { continue }
-                vault[accounts[i]] = keys[i]
-                if routes[i].account == accounts[i] && routes[i].key.isEmpty { routes[i].key = keys[i] }
+            let keys = await Task.detached(priority: .userInitiated) { accounts.map { Vault.load($0.1) } }.value
+            for ((i, account), key) in zip(accounts, keys) {
+                guard vault[account] == nil else { continue }
+                vault[account] = key
+                if routes[i].account == account && routes[i].key.isEmpty { routes[i].key = key }
             }
             for i in routes.indices { borrow(i) }
             loadingKeys = nil
@@ -77,12 +75,11 @@ enum Vault {
 
     // Retiring a preset must never redirect a recording or a screenshot to a different provider.
     static func restore(_ data: Data) -> (routes: [Route], removed: Set<Channel>) {
-        struct Saved: Decodable {
-            let route: Route?
-            let old: [String: String]
+        enum Saved: Decodable {
+            case route(Route), old([String: String])
             init(from decoder: Decoder) {
-                route = try? Route(from: decoder)
-                old = route == nil ? (try? [String: String](from: decoder)) ?? [:] : [:]
+                if let route = try? Route(from: decoder) { self = .route(route) }
+                else { self = .old((try? [String: String](from: decoder)) ?? [:]) }
             }
         }
         let endpoints = ["硅基流动":"api.siliconflow.cn/v1", "智谱":"open.bigmodel.cn/api/paas/v4",
@@ -91,7 +88,7 @@ enum Vault {
         var removed = Set<Channel>()
         let routes = Channel.allCases.map { channel -> Route in
             let item = saved.indices.contains(channel.index) ? saved[channel.index] : nil
-            if var route = item?.route, route.channel == channel, route.provider.supports(channel) {
+            if case .route(var route)? = item, route.channel == channel, route.provider.supports(channel) {
                 // Before 0.4.4 all audio routes stored the unused Chat default.
                 if channel != .decide && route.wire == .chat { route.wire = Route(channel, route.provider).wire }
                 return route.provider == .ai && ["gpt-5-mini", "gpt-transcribe"].contains(route.model) ? Route(channel, .ai) : route
@@ -99,7 +96,7 @@ enum Vault {
             removed.insert(channel)
             if channel == .talk { return Route(.talk) }
             var route = Route(channel, .custom)
-            guard let old = item?.old, old["channel"] == channel.rawValue, let name = old["provider"],
+            guard case .old(let old)? = item, old["channel"] == channel.rawValue, let name = old["provider"],
                   let endpoint = endpoints[name], !(name == "MiniMax" && channel == .speak) else { return route }
             route.address = "https://" + endpoint
             route.model = old["model"] ?? ""
@@ -131,15 +128,16 @@ enum Vault {
         old.key = ""
         parked[old.slot] = old
         routes[i] = parked[next.slot] ?? next
-        if i == 1 && !previewing { vision = false }
         borrow(i)
         if routes[i].key.isEmpty { routes[i].key = vault[routes[i].account] ?? "" }
     }
     func adopt(_ provider: Provider) {
-        for i in 0...2 {
-            if provider.supports(routes[i].channel) { choose(i, provider) }
-            else if routes[i].key.isEmpty { choose(i, Provider.groups[0].contains(provider) ? .volc : .eleven) }
-        }
+        choose(1, provider)
+        let shared = provider.template(.listen)?.wire.streaming == true && Route(.listen, provider).shares(brain)
+        choose(0, shared ? provider : .mac)
+        if provider == .custom { return }
+        if provider.supports(.speak) { choose(2, provider) }
+        else if tts.key.isEmpty { choose(2, Provider.groups[0].contains(provider) ? .volc : .eleven) }
     }
     func editEndpoint(_ i: Int, _ value: String) {
         let route = routes[i]
@@ -158,7 +156,6 @@ enum Vault {
         for j in routes.indices where j == i || provider == .ali && routes[j].provider == .ali {
             routes[j].address = address
             routes[j].key = vault[routes[j].account] ?? ""
-            if j == 1 && !previewing { vision = false }
         }
     }
     // Finds the key kept for a newly chosen service.
@@ -177,9 +174,9 @@ enum Vault {
         for j in routes.indices { borrow(j) }
     }
     // Returns what went wrong, if anything did.
-    @discardableResult func commit() -> String? {
+    @discardableResult func commit() -> LocalizedStringResource? {
         guard !previewing else { return nil }
-        var failure: String?
+        var failure: LocalizedStringResource?
         for i in routes.indices {
             for field in [\Route.key, \Route.model, \Route.voice, \Route.address] {
                 routes[i][keyPath: field] = routes[i][keyPath: field].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -191,7 +188,7 @@ enum Vault {
                 try Vault.save(account, key)
                 vault[account] = key
                 changed.remove(account)
-            } catch { failure = error.localizedDescription }
+            } catch { failure = (error as? Issue)?.message }
         }
         if let data = try? JSONEncoder().encode(routes) { UserDefaults.standard.set(data, forKey: "services") }
         return failure
@@ -200,6 +197,13 @@ enum Vault {
 
 enum Access: String, CaseIterable {
     case voice = "麦克风", screen = "录屏", control = "辅助功能"
+    var name: String {
+        switch self {
+        case .voice: String(localized: "Microphone")
+        case .screen: String(localized: "Screen Recording")
+        case .control: String(localized: "Accessibility")
+        }
+    }
     var symbol: String { self == .voice ? "mic" : self == .screen ? "macwindow" : "cursorarrow" }
     var granted: Bool {
         guard !previewing else { return self == .voice }
@@ -213,21 +217,15 @@ enum Access: String, CaseIterable {
     func request() {
         let asked = "asked" + rawValue, first = !UserDefaults.standard.bool(forKey: asked)
         UserDefaults.standard.set(true, forKey: asked)
-        let pane: String
         switch self {
-        case .voice:
-            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-                AVCaptureDevice.requestAccess(for: .audio) { _ in }
-                return
-            }
-            pane = "Microphone"
-        case .screen:
-            if first { _ = CGRequestScreenCaptureAccess(); return }
-            pane = "ScreenCapture"
-        case .control:
-            if first { _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary); return }
-            pane = "Accessibility"
+        case .voice where AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { _ in }
+        case .screen where first: _ = CGRequestScreenCaptureAccess()
+        case .control where first: _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        default:
+            let pane = self == .voice ? "Microphone" : self == .screen ? "ScreenCapture" : "Accessibility"
+            let path = "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane
+            if let url = URL(string: path) { NSWorkspace.shared.open(url) }
         }
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane) { NSWorkspace.shared.open(url) }
     }
 }

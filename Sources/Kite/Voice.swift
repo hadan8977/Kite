@@ -1,16 +1,17 @@
-import Foundation
+import AVFoundation
 import KiteCore
+import Speech
 import os
 
-// One JSON conversation over a socket. A refused key reads the same as it does over HTTP.
+// One conversation over a socket. A refused key reads the same as it does over HTTP.
 struct Line {
     let socket: URLSessionWebSocketTask
     let name: String
     let route: Route
-    var lost: Issue { .service(name + "没有接通") }
+    var lost: Issue { .service("Couldn’t connect to \(name)") }
 
     init(_ route: Route) throws {
-        name = route.provider.lead + (route.channel == .talk ? "" : route.channel.name)
+        name = route.lead
         self.route = route
         socket = Gateway.session.webSocketTask(with: try route.socket())
         socket.resume()
@@ -23,9 +24,11 @@ struct Line {
         let text = String(decoding: try JSONSerialization.data(withJSONObject: row), as: UTF8.self)
         do { try await socket.send(.string(text)) } catch { throw Gateway.explain(error, socket, name: name) }
     }
+    func receiveMessage() async throws -> URLSessionWebSocketTask.Message {
+        do { return try await socket.receive() } catch { throw Gateway.explain(error, socket, name: name) }
+    }
     func receive() async throws -> Gateway.JSON {
-        let message: URLSessionWebSocketTask.Message
-        do { message = try await socket.receive() } catch { throw Gateway.explain(error, socket, name: name) }
+        let message = try await receiveMessage()
         try Task.checkCancellation()
         var data = Data()
         if case .data(let bytes) = message { data = bytes }
@@ -45,51 +48,92 @@ struct Line {
         }
     }
     func configure(_ settings: Gateway.JSON) async throws {
+        if route.wire == .live {
+            try await send(["setup":settings])
+            return try await wait(for: "setupComplete")
+        }
         try await wait(for: "session.created")
         try await send(["type":"session.update","session":settings])
         try await wait(for: "session.updated")
     }
-    func startLive(_ instructions: String? = nil) async throws {
-        typealias JSON = Gateway.JSON
-        var setup: JSON = ["model":"models/" + route.model,"generationConfig":["responseModalities":["TEXT"]],
-                           "realtimeInputConfig":["automaticActivityDetection":["disabled":true]],"inputAudioTranscription":JSON()]
-        if let instructions {
-            setup["systemInstruction"] = ["parts":[["text":instructions]]]
-            setup["generationConfig"] = ["responseModalities":["AUDIO"],
-                "speechConfig":["voiceConfig":["prebuiltVoiceConfig":["voiceName":route.voice]]]] as JSON
-            setup["outputAudioTranscription"] = JSON()
+    func sendText(_ text: String) async throws {
+        switch route.wire {
+        case .live: try await send(["realtimeInput":["text":text]])
+        case .qwenTTS:
+            try await send(["type":"input_text_buffer.append","text":text])
+            try await send(["type":"input_text_buffer.commit"])
+            try await send(["type":"session.finish"])
+        default:
+            let item: Gateway.JSON = ["type":"message","role":"user","content":[["type":"input_text","text":text]]]
+            try await send(["type":"conversation.item.create","item":item])
+            try await send(["type":"response.create"])
         }
-        try await send(["setup":setup])
-        try await wait(for: "setupComplete")
-        try await send(["realtimeInput":["activityStart":JSON()]])
     }
-    func upload(_ samples: Gateway.Samples, ended: OSAllocatedUnfairLock<Bool>? = nil) -> Task<Void, Never> {
-        Task {
+    func audio(_ pcm: Data) async throws {
+        switch route.wire {
+        case .live: try await send(["realtimeInput":["audio":["mimeType":"audio/pcm;rate=16000","data":pcm.base64EncodedString()]]])
+        case .stt: try await socket.send(.data(pcm))
+        case .scribe: try await send(["message_type":"input_audio_chunk","audio_base_64":pcm.base64EncodedString(),"commit":false,"sample_rate":16000])
+        default: try await send(["type":"input_audio_buffer.append","audio":pcm.base64EncodedString()])
+        }
+    }
+}
+
+struct MacDictation {
+    let input: AVAudioFormat
+    private let locale: Locale
+    private let format: AVAudioFormat
+
+    init() async throws {
+        let unavailable = Issue.service("Mac dictation unavailable")
+        guard SpeechTranscriber.isAvailable else { throw unavailable }
+        for language in Locale.preferredLanguages {
+            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: language)) else { continue }
+            let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
             do {
-                for await (pcm,last) in samples {
-                    try Task.checkCancellation()
-                    switch route.wire {
-                    case .live: try await send(["realtimeInput":["audio":["mimeType":"audio/pcm;rate=16000","data":pcm.base64EncodedString()]]])
-                    case .stt: try await socket.send(.data(pcm))
-                    case .scribe: try await send(["message_type":"input_audio_chunk","audio_base_64":pcm.base64EncodedString(),"commit":false,"sample_rate":16000])
-                    default: try await send(["type":"input_audio_buffer.append","audio":pcm.base64EncodedString()])
-                    }
-                    if last { break }
-                }
-                ended?.withLock { $0 = true }
-                switch route.wire {
-                case .live: try await send(["realtimeInput":["activityEnd":Gateway.JSON()]])
-                case .stt: try await send(["type":"audio.done"])
-                case .scribe: try await send(["message_type":"input_audio_chunk","audio_base_64":"","commit":true,"sample_rate":16000])
-                default:
-                    try await send(["type":"input_audio_buffer.commit"])
-                    if route.channel == .talk { try await send(["type":"response.create"]) }
-                    if route.wire == .qwenASR { try await send(["type":"session.finish"]) }
-                }
-                if route.channel == .talk { return }
-                try await Task.sleep(for:.seconds(6))
-            } catch {}
-            close()
+                let request = try await AssetInventory.assetInstallationRequest(supporting: [module])
+                try await request?.downloadAndInstall()
+            } catch { throw Issue.service("Couldn’t install the dictation language") }
+            guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]) else { throw unavailable }
+            self.locale = locale
+            self.format = format
+            // Keep the gate in mono Int16 and let the tap do all resampling.
+            input = format.channelCount == 1 && format.commonFormat == .pcmFormatInt16 ? format : Sound.pcm(format.sampleRate)
+            return
+        }
+        throw Issue.service("Unsupported dictation language")
+    }
+
+    func listen(_ samples: Gateway.Samples, _ update: @escaping @MainActor (KiteCore.Speech.Transcript) -> Void) async throws -> String {
+        let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        let analyzer = SpeechAnalyzer(modules: [module])
+        let failure = Issue.service("Mac dictation failed")
+        let converter = input == format ? nil : AVAudioConverter(from: input, to: format)
+        let audio = samples.map { (data, _) -> AnalyzerInput in
+            let count = AVAudioFrameCount(data.count / 2)
+            guard let pcm = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: count) else { throw failure }
+            pcm.frameLength = count
+            data.copyBytes(to: UnsafeMutableBufferPointer(start: pcm.int16ChannelData![0], count: Int(count)))
+            if input == format { return AnalyzerInput(buffer: pcm) }
+            guard let converter, let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count) else { throw failure }
+            try converter.convert(to: out, from: pcm)
+            return AnalyzerInput(buffer: out)
+        }
+        // A final segment settles a prefix. Only the gate ends the utterance.
+        async let words = module.results.reduce(into: "") { stable, result in
+            try Task.checkCancellation()
+            let text = stable + String(result.text.characters)
+            if result.isFinal { stable = text }
+            await update((text, false, stable))
+        }
+        do {
+            guard let end = try await analyzer.analyzeSequence(audio) else { throw failure }
+            try Task.checkCancellation()
+            try await analyzer.finalizeAndFinish(through: end)
+            return try await words
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            throw failure
         }
     }
 }
@@ -111,36 +155,33 @@ extension Gateway {
     }
 
     static func transcribe(_ route: Route, _ input: Samples) async throws -> String {
-        var pcm = Data()
-        for await (bytes,last) in input {
-            pcm.append(bytes)
-            if last { break }
-        }
-        try Task.checkCancellation()
         var req = try route.request("audio/transcriptions")
+        let pcm = await input.reduce(into: Data()) { $0.append($1.0) }
+        try Task.checkCancellation()
         let boundary = UUID().uuidString
         req.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
-        var body = Data()
-        func field(_ name: String, _ value: String) {
-            body.append(contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)
-        }
-        field("model",route.model)
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n\(route.model)\r\n".utf8)
         body.append(contentsOf: "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8)
         body.append(wave(pcm))
         body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
         let (data,response) = try await session.upload(for:req,from:body)
-        try check(response, name:route.provider.lead + "听写")
+        try check(response, name:route.lead)
         struct Result: Decodable { let text: String }
         return try JSONDecoder().decode(Result.self,from:data).text
     }
 
-    // Streaming dictation. Every service takes audio on a socket and sends text back. Only the words differ.
-    static func dictate(_ route: Route, _ input: Samples, update: @escaping @MainActor (Speech.Transcript) -> Void) async throws -> String {
+    static func listen(route: Route, mac: MacDictation?, input: Samples, update: @escaping @MainActor (KiteCore.Speech.Transcript) -> Void) async throws -> String {
+        if let mac { return try await mac.listen(input, update) }
+        guard route.wire.streaming else { return try await transcribe(route, input) }
         let line = try Line(route), service = route.wire
         defer { line.close() }
-        func show(_ text: String, stable: String = "") async { await update(.init(text: text, final: false, stable: stable)) }
+        func show(_ text: String, stable: String = "") async { await update((text, false, stable)) }
         return try await withTaskCancellationHandler {
             switch service {
+            case .sauc:
+                do { try await line.socket.send(.data(try KiteCore.Speech.configuration())) }
+                catch { throw explain(error, line.socket, name: line.name) }
+                _ = try await line.transcript()
             case .qwenASR:
                 try await line.configure(["input_audio_format":"pcm","sample_rate":16000,"turn_detection":NSNull()])
             case .realtime:
@@ -148,7 +189,10 @@ extension Gateway {
                 if route.preset { hearing["delay"] = "low" }
                 let mic: JSON = ["format":["type":"audio/pcm","rate":route.rate] as JSON,"transcription":hearing,"turn_detection":NSNull()]
                 try await line.configure(["type":"transcription","audio":["input":mic]])
-            case .live: try await line.startLive()
+            case .live:
+                try await line.configure(["model":"models/" + route.model,"generationConfig":["responseModalities":["TEXT"]],
+                    "realtimeInputConfig":["automaticActivityDetection":["disabled":true]],"inputAudioTranscription":JSON()])
+                try await line.send(["realtimeInput":["activityStart":JSON()]])
             case .stt: try await line.wait(for: "transcript.created")
             default: try await line.wait(for: "session_started")
             }
@@ -157,6 +201,13 @@ extension Gateway {
             defer { sender.cancel() }
             var text = "", settled = ""
             while true {
+                if service == .sauc {
+                    let result = try await line.transcript()
+                    try Task.checkCancellation()
+                    if !result.text.isEmpty { text = result.text; await update(result) }
+                    if result.final { return text }
+                    continue
+                }
                 let row: JSON
                 do { row = try await line.receive() } catch {
                     try Task.checkCancellation()
@@ -191,20 +242,17 @@ extension Gateway {
                     if content["turnComplete"] as? Bool == true { return text }
                 }
             }
-        } onCancel: { line.close() }
+        } onCancel: { line.cancel() }
     }
 
     static func read(_ text: String, route: Route, output: @escaping @MainActor (Data) -> Void) async throws {
-        try route.validate()
-        let service = route.wire, broken = Issue.hint("朗读中断了")
-        if service == .qwenTTS || service == .realtime { return try await recite(text, route, output) }
+        let service = route.wire, broken = Issue.hint("Read aloud was interrupted")
         var req: URLRequest
         let body: JSON
         switch service {
+        case .qwenTTS, .realtime: return try await recite(text, route, output)
         case .sse:
-            req = voiceRequest(route.endpoint, resource: route.model, key: route.key)
-            req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req = try route.request()
             body = ["req_params":["text":text,"speaker":route.voice,"audio_params":["format":"pcm","sample_rate":24000] as JSON] as JSON]
         case .interactions:
             req = try route.request("interactions")
@@ -223,25 +271,23 @@ extension Gateway {
         }
         req.httpBody = try JSONSerialization.data(withJSONObject:body)
         let (bytes,response) = try await session.bytes(for:req)
-        try check(response, name:route.provider.lead + "朗读")
-        if service == .sse {
-            for try await line in bytes.lines {
-                switch try Speech.tts(line) {
-                case .audio(let pcm): await output(pcm)
-                case .end: return
-                case .skip: continue
-                }
-            }
-            throw broken
-        }
-        if service == .interactions {
+        try check(response, name:route.lead)
+        if service == .sse || service == .interactions {
             var played = false
             for try await line in bytes.lines where line.hasPrefix("data:") {
-                guard let row = try? JSONSerialization.jsonObject(with:Data(line.dropFirst(5).utf8)) as? JSON,
-                      let delta = row["delta"] as? JSON, delta["type"] as? String == "audio",
-                      let pcm = (delta["data"] as? String).flatMap({ Data(base64Encoded:$0) }) else { continue }
-                await output(pcm)
-                played = true
+                if service == .sse {
+                    switch try KiteCore.Speech.tts(line) {
+                    case .audio(let pcm): await output(pcm)
+                    case .end: return
+                    case .skip: continue
+                    }
+                } else {
+                    guard let row = try? JSONSerialization.jsonObject(with:Data(line.dropFirst(5).utf8)) as? JSON,
+                          let delta = row["delta"] as? JSON, delta["type"] as? String == "audio",
+                          let pcm = (delta["data"] as? String).flatMap({ Data(base64Encoded:$0) }) else { continue }
+                    await output(pcm)
+                    played = true
+                }
             }
             guard played else { throw broken }
             return
@@ -263,18 +309,11 @@ extension Gateway {
             let timeout = Task { try await Task.sleep(for:.seconds(45)); line.close() }
             defer { timeout.cancel() }
             let settings: JSON = ai
-                ? ["type":"realtime","output_modalities":["audio"],"instructions":"你是朗读器。逐字读出收到的文字，不回答，不增减。",
+                ? ["type":"realtime","output_modalities":["audio"],"instructions":"You read aloud. Say the text you receive word for word, in its language. Do not answer it, add nothing, leave nothing out.",
                    "audio":["output":["voice":route.voice,"format":["type":"audio/pcm","rate":24000] as JSON] as JSON]]
                 : ["mode":"commit","voice":route.voice,"response_format":"pcm","sample_rate":24000]
             try await line.configure(settings)
-            if ai {
-                try await line.send(["type":"conversation.item.create","item":["type":"message","role":"user","content":[["type":"input_text","text":text]]] as JSON])
-                try await line.send(["type":"response.create"])
-            } else {
-                try await line.send(["type":"input_text_buffer.append","text":text])
-                try await line.send(["type":"input_text_buffer.commit"])
-                try await line.send(["type":"session.finish"])
-            }
+            try await line.sendText(text)
             var played = false
             while true {
                 let row = try await line.receive()

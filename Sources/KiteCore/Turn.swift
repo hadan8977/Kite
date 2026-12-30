@@ -1,15 +1,16 @@
 import Foundation
 
 public enum Issue: LocalizedError {
-    case hint(String), setup(String), service(String)
-    public var errorDescription: String? {
+    case hint(LocalizedStringResource), setup(LocalizedStringResource), service(LocalizedStringResource)
+    public var message: LocalizedStringResource {
         switch self { case .hint(let text), .setup(let text), .service(let text): return text }
     }
+    public var errorDescription: String? { String(localized: message) }
 }
 
 // 20 ms frames, 16 or 24 kHz mono PCM. Retain up to 160 ms before speech.
 public struct VoiceGate {
-    public enum Event { case begin(Data), more(Data), end(Data) }
+    public enum Event { case begin(Data), more, end(Data) }
     private var tail = Data()
     private var noise = 0.002
     private var hot = 0, quiet = 0, length = 0
@@ -17,10 +18,12 @@ public struct VoiceGate {
     public init() {}
 
     // Drop the tail of a cancelled utterance. A timeout avoids locking out a noisy room.
-    public mutating func cut(untilQuiet: Bool = false) {
+    public mutating func cut() {
         tail.removeAll(keepingCapacity: true)
-        hot = 0; quiet = 0; length = 0
-        paused = untilQuiet ? -1 : 75
+        hot = 0
+        quiet = 0
+        length = 0
+        paused = 75
     }
 
     public mutating func push(_ frame: Data, rms: Double, shortCommand: Bool = false, interrupting: Bool = false) -> Event? {
@@ -38,99 +41,103 @@ public struct VoiceGate {
             if tail.count > frame.count * (8 + onset) { tail.removeFirst(tail.count - frame.count * (8 + onset)) }
             hot = loud ? hot + 1 : 0
             guard hot >= onset else { return nil }
-            let start = Data(tail)
-            tail = Data()
             length = hot
-            return .begin(start)
+            defer { tail = Data() }
+            return .begin(Data(tail))
         }
         quiet = loud ? 0 : quiet + 1
         length += 1
-        if length >= 1490 {
-            cut(untilQuiet: true)
-            return .end(frame)
-        }
-        if quiet >= (shortCommand ? 15 : 20) {
-            hot = 0; quiet = 0; length = 0
-            return .end(frame)
-        }
-        return .more(frame)
+        let limit = length >= 1490
+        guard limit || quiet >= (shortCommand ? 15 : 20) else { return .more }
+        paused = limit ? -1 : 0
+        hot = 0; quiet = 0; length = 0
+        return .end(frame)
     }
 }
 
 public enum Command {
-    public static let apps = [
-        "访达": "com.apple.finder", "finder": "com.apple.finder",
-        "备忘录": "com.apple.Notes", "日历": "com.apple.iCal",
-        "浏览器": "com.apple.Safari", "safari": "com.apple.Safari",
-        "计算器": "com.apple.calculator", "系统设置": "com.apple.systempreferences",
-        "邮件": "com.apple.mail", "提醒事项": "com.apple.reminders",
-        "音乐": "com.apple.Music", "预览": "com.apple.Preview",
-        "信息": "com.apple.MobileSMS", "微信": "com.tencent.xinWeChat",
-        "chrome": "com.google.Chrome", "谷歌浏览器": "com.google.Chrome",
-        "vscode": "com.microsoft.VSCode", "code": "com.microsoft.VSCode"
-    ]
+    // Everyday names that differ from the name on disk.
+    public static let nicknames = ["访达": "Finder", "浏览器": "Safari", "谷歌浏览器": "Google Chrome", "chrome": "Google Chrome",
+        "微信": "WeChat", "飞书": "Lark", "vscode": "Visual Studio Code", "设置": "System Settings", "系统设置": "System Settings",
+        "计算器": "Calculator", "备忘录": "Notes", "日历": "Calendar", "邮件": "Mail", "提醒事项": "Reminders", "音乐": "Music",
+        "预览": "Preview", "信息": "Messages", "终端": "Terminal", "文本编辑": "TextEdit", "地图": "Maps", "照片": "Photos"]
     public static func clean(_ text: String) -> String {
         text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
     }
+    // Whether two names mean the same control: "删除按钮" and "删除（垃圾桶）" share the part that matters.
+    public static func alike(_ a: String, _ b: String) -> Bool {
+        let bare = [a, b].map { text in
+            Array(["按钮", "图标", "文件夹", "button", "icon", "folder"].reduce(clean(text.replacing(#/\.[A-Za-z0-9]{2,5}\b/#, with: ""))) { $0.replacingOccurrences(of: $1, with: "") })
+        }
+        var row = [Int](repeating: 0, count: bare[1].count + 1), best = 0
+        for x in bare[0] {
+            var corner = 0
+            for (j, y) in bare[1].enumerated() { (corner, row[j + 1]) = (row[j + 1], x == y ? corner + 1 : 0); best = max(best, row[j + 1]) }
+        }
+        let short = min(bare[0].count, bare[1].count), long = max(bare[0].count, bare[1].count)
+        return best > 1 && best * 2 >= short || best == 1 && short == 1 && long < 3
+    }
     public static func stop(_ text: String) -> Bool {
         let clauses = text.split { "，。；！？,;!?.".contains($0) }.map { clean(String($0)) }.filter { !$0.isEmpty }
-        let stops = ["停","停下","停一下","暂停","停止","别动","别发","取消","等下","等一下","算了","不用了","stop"]
-        return stops.contains(clauses.last ?? "")
+        let stops = ["停","停下","停一下","暂停","停止","别动","别发","取消","等下","等一下","算了","不用了",
+                     "stop","stop it","stop now","please stop","stop please","pause","cancel","cancel it","cancel that","wait","wait a second","hold on","never mind","that's enough"]
+        let commands = stops.map(clean)
+        return commands.contains(clauses.last ?? "") || commands.contains(clean(text))
     }
+    public static func allows(_ text: String, _ deed: String = "") -> Bool {
+        let word = clean(text)
+        if ["允许","确认","同意","允许一次","可以","可以的","好","好的","行","行吧","是","是的","没问题",
+            "allow","allow once","confirm","ok","okay","yes","yeah","yep","yes please","go ahead","yes go ahead","do it","please do","sure"].map(clean).contains(word) { return true }
+        // "Send it" is a yes to sending and to nothing else.
+        return ["发吧","删吧","send it","delete it"].map(clean).contains(word) && (deed.isEmpty || !Action.kinds(text).isDisjoint(with: Action.kinds(deed)))
+    }
+    // Leaves the small yes and no to Kite. Only the user can say so.
+    public static func trusts(_ text: String) -> Bool {
+        text.split { "，。；！？,;!?.".contains($0) }.contains { part in
+            let word = clean(String(part))
+            if ["you decide","you can decide","you choose","your call","it's your call","up to you","it's up to you","use your judgment","don't ask me"].map(clean).contains(word) { return true }
+            return part.split(separator: " ").contains { ["你定","你决定","你做主","你看着办","不用问我","别问我"].contains(where: clean(String($0)).hasSuffix) }
+        }
+    }
+    // Someone nodding along while Kite works. Nothing to act on.
+    public static func nods(_ text: String) -> Bool {
+        let nods = ["嗯","嗯嗯","哦","好","好的","行","对","对对","ok","可以","谢谢","okay","yeah","yes","yep","right","thanks","thank you","got it","uh-huh","mm-hmm","sounds good"].map(clean)
+        return text.split { "，。；！？,;!?.".contains($0) }.allSatisfy { part in
+            nods.contains(clean(String(part))) || part.split(whereSeparator: \.isWhitespace).allSatisfy { nods.contains(clean(String($0))) }
+        }
+    }
+    public static func promises(_ text: String) -> Bool {
+        text.contains(#/我(先|来|去|这就|马上|再)|接下来|稍等|\b(I['’]ll|I will|[Ll]et me|[Oo]ne moment)\b/#)
+    }
+    public static func resumes(_ text: String) -> Bool {
+        let word = clean(text)
+        return word.hasPrefix("继续") || word.hasPrefix("接着") ||
+            ["go on","keep going","continue","resume","carry on","please resume","please continue","continue please","pick up where you left off"].map(clean).contains(word)
+    }
+    // The name in "打开某应用", when that is the whole request.
     public static func app(_ text: String) -> String? {
         let word = clean(text)
-        for verb in ["打开", "切到", "切换到", "启动", "请打开", "帮我打开"] where word.hasPrefix(verb) {
-            return apps[String(word.dropFirst(verb.count))]
+        let verbs = ["请打开", "帮我打开", "打开", "切换到", "切到", "启动"]
+        let name: String
+        if let verb = verbs.first(where: word.hasPrefix) {
+            name = String(word.dropFirst(verb.count))
+        } else {
+            var parts = text.split(whereSeparator: \.isWhitespace).map { clean(String($0)) }
+            if parts.starts(with: ["can","you"]) || parts.starts(with: ["could","you"]) { parts.removeFirst(2) }
+            if parts.first == "please" { parts.removeFirst() }
+            if parts.last == "please" { parts.removeLast() }
+            if parts.starts(with: ["switch","to"]) { parts.removeFirst(2) }
+            else if parts.first == "open" || parts.first == "launch" { parts.removeFirst() }
+            else { return nil }
+            guard parts.count <= 3, !parts.contains(where: { ["a","the","my","this","that","in","with","and","then","for","to","on"].contains($0) }) else { return nil }
+            name = parts.joined()
         }
-        return nil
+        return name.isEmpty || name.count > 24 ? nil : name
     }
-    public static func firstClause(_ text: String) -> String? {
-        guard !stop(text), let boundary = text.firstIndex(where: { "，,。；;！".contains($0) }) else { return nil }
-        return app(String(text[..<boundary]))
-    }
-}
-
-// One proposed action per observation. No shell, arbitrary URLs, or user-supplied hotkeys.
-public struct Proposal: Codable, Equatable {
-    public enum Kind: String, Codable {
-        case point, click, double, scroll, type, key, open, answer
-    }
-    public let action: Kind
-    public var text: String?
-    public var x: Int?
-    public var y: Int?
-    public enum Mark: String, Codable, CaseIterable, Sendable { case point, ring, underline, box, arrow }
-    public var mark: Mark?
-    public var x2: Int?
-    public var y2: Int?
-    public static let keys = ["return", "tab", "escape", "space", "down", "up", "left", "right", "find", "search", "selectAll", "copy"]
-    public var needsConsent: Bool {
-        switch action {
-        case .click, .double, .type, .key: return true
-        default: return false
-        }
-    }
-    public static func parse(_ raw: String) throws -> Proposal {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = value.hasPrefix("\u{60}") ? value.split(separator: "\n").dropFirst().dropLast().joined(separator: "\n") : value
-        guard let p = try? JSONDecoder().decode(Self.self, from: Data(body.utf8)) else {
-            throw Issue.hint("没看懂这一步，换个说法")
-        }
-        let t = p.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let valid: Bool
-        switch p.action {
-        case .click, .double, .point: valid = (0...999).contains(p.x ?? -1) && (0...999).contains(p.y ?? -1)
-        case .key: valid = keys.contains(p.text ?? "")
-        case .type, .answer: valid = !t.isEmpty && t.utf16.count <= 2000
-        case .open: valid = Command.apps[t.lowercased()] != nil
-        case .scroll: valid = ["up","down"].contains(p.text ?? "")
-        }
-        if p.action == .point, let mark = p.mark, mark != .point {
-            guard (0...999).contains(p.x2 ?? -1), (0...999).contains(p.y2 ?? -1) else {
-                throw Issue.hint("标注位置不完整")
-            }
-        }
-        guard valid else { throw Issue.hint("这一步做不了，换个说法") }
-        return p
+    // The first finished clause of a sentence still being spoken.
+    public static func clause(_ text: String) -> String? {
+        guard !stop(text), let end = text.firstIndex(where: { "，,。；;！".contains($0) }) else { return nil }
+        let head = String(text[..<end])
+        return clean(head).count > 2 ? head : nil
     }
 }

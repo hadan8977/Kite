@@ -20,49 +20,40 @@ public enum Speech {
         return frame
     }
 
-    public struct Transcript {
-        public let text: String
-        public let final: Bool
-        public let stable: String
-        public init(text: String, final: Bool, stable: String) {
-            self.text = text; self.final = final; self.stable = stable
-        }
-    }
+    public typealias Transcript = (text: String, final: Bool, stable: String)
 
     public static func decode(_ frame: Data, gunzip: (Data) throws -> Data) throws -> Transcript {
-        let bad = Issue.hint("语音结果读取失败")
+        let bad = Issue.hint("Couldn’t read the speech response")
         guard frame.count >= 8, frame[0] >> 4 == 1 else { throw bad }
+        let kind = frame[1] >> 4
         var offset = Int(frame[0] & 15) * 4
-        func number() throws -> UInt32 {
-            guard offset + 4 <= frame.count else { throw bad }
-            defer { offset += 4 }
-            return frame.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
-        }
-        if frame[1] >> 4 == 15 { throw Issue.hint("听写返回 \(try number())") }
-        guard offset >= 4, frame[1] >> 4 == 9 else { throw bad }
-        if frame[1] & 1 == 1 { _ = try number() }
-        if frame[1] & 4 == 4 { _ = try number() }
-        let size = Int(try number())
+        guard kind == 15 || (kind == 9 && offset >= 4) else { throw bad }
+        // Sequence (bit 0) and event (bit 2) each precede the size by one word.
+        if kind == 9 { offset += (frame[1] & 5).nonzeroBitCount * 4 }
+        guard offset + 4 <= frame.count else { throw bad }
+        let number = frame.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+        if kind == 15 { throw Issue.hint("Dictation returned \(Int(number))") }
+        let size = Int(number)
+        offset += 4
         guard size <= frame.count - offset else { throw bad }
         var bytes = frame.subdata(in: offset..<(offset + size))
         if frame[2] & 15 == 1 { bytes = try gunzip(bytes) }
         let json = bytes.isEmpty ? [:] : try JSONSerialization.jsonObject(with: bytes) as? [String: Any] ?? [:]
-        if let code = json["code"] as? Int, code != 0 { throw Issue.hint("语音服务返回 \(code)") }
+        if let code = json["code"] as? Int, code != 0 { throw Issue.hint("Speech service returned \(code)") }
         let data = (json["payload_msg"] as? [String: Any] ?? json)["result"]
         let result = data as? [String: Any] ?? (data as? [[String: Any]])?.first
         let sentences = result?["utterances"] as? [[String: Any]] ?? []
         let stable = sentences.prefix { $0["definite"] as? Bool == true }.compactMap { $0["text"] as? String }.joined()
-        return Transcript(text: result?["text"] as? String ?? "", final: frame[1] & 2 != 0, stable: stable)
+        return (text: result?["text"] as? String ?? "", final: frame[1] & 2 != 0, stable: stable)
     }
 
     public enum AudioChunk { case audio(Data), end, skip }
     public static func tts(_ line: String) throws -> AudioChunk {
-        guard line.hasPrefix("data:") else { return .skip }
         let row = try JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any]
         let code = row?["code"] as? Int ?? -1
         if code == 20000000 { return .end }
-        if code == 45000010 { throw Issue.service("豆包语音的密钥不对") }
-        guard code == 0 else { throw Issue.hint("朗读返回 \(code)") }
+        if code == 45000010 { throw Issue.service("Invalid Doubao Speech API key") }
+        guard code == 0 else { throw Issue.hint("Read aloud returned \(code)") }
         if let raw = row?["data"] as? String, let audio = Data(base64Encoded: raw), !audio.isEmpty { return .audio(audio) }
         return .skip
     }

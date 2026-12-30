@@ -23,7 +23,7 @@ import SwiftUI
                 let span: CGFloat = 606
                 context.translateBy(x: 512 - span/2, y: 512 - span/2)
                 context.scaleBy(x: span/100, y: span/100)
-                context.addPath(KiteMark.logo)
+                context.addPath(KiteMark().path(in: CGRect(x: 0, y: 0, width: 100, height: 100)).cgPath)
                 context.setFillColor(NSColor(KiteMark.blue).cgColor)
                 context.fillPath()
                 context.flush()

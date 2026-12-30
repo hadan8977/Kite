@@ -2,31 +2,29 @@ import AVFoundation
 import KiteCore
 import os
 
-enum MicUpdate { case began(Gateway.Samples), ended, level }
-
 // AVAudioEngine negotiates device format. All stateful conversion stays on the input tap.
 private final class Frames {
     let converter: AVAudioConverter
-    let format: AVAudioFormat
-    let consume: @MainActor (MicUpdate, Double) -> Void
+    let consume: @MainActor (Gateway.Samples?, Double) -> Void
     var pending = Data()
     var gate = VoiceGate()
     var ticks = 0
-    var failed = false
-    let lost: @MainActor () -> Void
+    private var lost: (@MainActor () -> Void)?
 
-    init(_ source: AVAudioFormat, to target: AVAudioFormat, lost: @escaping @MainActor () -> Void, deliver: @escaping @MainActor (MicUpdate, Double) -> Void) throws {
+    init(_ source: AVAudioFormat, to target: AVAudioFormat, lost: @escaping @MainActor () -> Void, deliver: @escaping @MainActor (Gateway.Samples?, Double) -> Void) throws {
         guard source.sampleRate > 0, source.channelCount > 0,
               let converter = AVAudioConverter(from: source, to: target) else {
-            throw Issue.hint("没有找到麦克风")
+            throw Issue.hint("No microphone found")
         }
+        // Echo cancelling can hand over many channels, all with the voice. Mixed down without a map they come out silent.
+        converter.channelMap = [0]
         self.converter = converter
-        format = target
         consume = deliver
         self.lost = lost
     }
 
     func feed(_ buffer: AVAudioPCMBuffer) {
+        let format = converter.outputFormat
         let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * format.sampleRate / buffer.format.sampleRate)) + 128
         guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
         var sent = false
@@ -37,7 +35,8 @@ private final class Frames {
             return buffer
         }
         guard error == nil, let data = converted.int16ChannelData?[0] else {
-            if !failed { failed = true; Task { @MainActor [lost] in lost() } }
+            if let lost { Task { @MainActor in lost() } }
+            lost = nil
             return
         }
         pending.append(Data(bytes: data, count: Int(converted.frameLength) * 2))
@@ -55,41 +54,42 @@ private final class Frames {
 
     // The tap owns framing. Only segment boundaries and meter readings cross to the UI.
     private var output: Gateway.Samples.Continuation?
+    var continuous: Gateway.Samples.Continuation?
     private var observed = 0
     private let control = OSAllocatedUnfairLock(initialState: (revision: 0, short: false, interrupting: false))
     func protectTurn(_ value: Bool) { control.withLock { $0.interrupting = value } }
     func cut() { control.withLock { $0.revision &+= 1; $0.short = false } }
     func shortCommand(_ value: Bool) { control.withLock { $0.short = value } }
     private func push(_ frame: Data, rms: Double) {
-        let (token, short, interrupting) = control.withLock { $0 }
-        if observed != token {
-            gate.cut()
-            output?.finish()
-            output = nil
-            observed = token
+        var event: VoiceGate.Event?
+        if continuous == nil {
+            let (token, short, interrupting) = control.withLock { $0 }
+            if observed != token {
+                gate.cut()
+                output?.finish()
+                output = nil
+                observed = token
+            }
+            event = gate.push(frame, rms: rms, shortCommand: short, interrupting: interrupting)
         }
-        let event = gate.push(frame, rms: rms, shortCommand: short, interrupting: interrupting)
         ticks += 1
-        let update: MicUpdate
+        var update: Gateway.Samples?
         switch event {
         case .begin(let head):
             shortCommand(false)
-            let (samples, writer) = Gateway.Samples.makeStream()
-            output = writer
-            writer.yield((head,false))
-            update = .began(samples)
+            (update, output) = Gateway.Samples.makeStream()
+            output?.yield((head,false))
         case .end(let tail):
             output?.yield((tail,true))
             output?.finish()
             output = nil
-            update = .ended
         default:
-            output?.yield((frame,false))
-            guard ticks.isMultiple(of: output == nil ? 6 : 3) else { return }
-            update = .level
+            let writer = continuous ?? output
+            writer?.yield((frame,false))
+            guard ticks.isMultiple(of: writer == nil ? 6 : 3) else { return }
         }
-        DispatchQueue.main.async { [control, consume] in
-            if control.withLock({ $0.revision }) == token { consume(update,rms) }
+        DispatchQueue.main.async { [control, consume, update, token = observed, continuous] in
+            if continuous != nil || control.withLock({ $0.revision }) == token { consume(update,rms) }
         }
     }
 }
@@ -99,22 +99,21 @@ private final class Frames {
     private let player = AVAudioPlayerNode()
     private let playback = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
     private var frames: Frames?
-    private var tapped: Bool { frames != nil }
     func cut() { frames?.cut() }
     func shortCommand(_ value: Bool) { frames?.shortCommand(value) }
     func protectTurn(_ value: Bool) { frames?.protectTurn(value) }
     var inputLost: () -> Void = {}
-    private var deviceObserver: NSObjectProtocol?
     private var route = 0
     private var clip: AVAudioPlayer?
+    private var paused = false
     private var scheduled = 0
     private var generation = 0
 
     init() {
-        deviceObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+        _ = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.engine.isRunning else { return }
-                if self.tapped { self.inputLost() }
+                if self.frames != nil { self.inputLost() }
                 self.silence()
             }
         }
@@ -122,26 +121,44 @@ private final class Frames {
         engine.connect(player, to: engine.mainMixerNode, format: playback)
     }
 
-    func mic(rate: Double, _ deliver: @escaping @MainActor (MicUpdate, Double) -> Void) throws {
+    nonisolated static func pcm(_ rate: Double) -> AVAudioFormat {
+        AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false)!
+    }
+
+    func mic(format: AVAudioFormat, continuous: Bool, _ deliver: @escaping @MainActor (Gateway.Samples?, Double) -> Void) throws {
         shutdown()
         let node = engine.inputNode
         try node.setVoiceProcessingEnabled(true)
         let input = node.outputFormat(forBus: 0)
-        let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false)!
         let token = route
-        let frames = try Frames(input, to: target, lost: { [weak self] in
-            guard let self, self.route == token, self.tapped else { return }
+        let frames = try Frames(input, to: format, lost: { [weak self] in
+            guard let self, self.route == token else { return }
             self.inputLost()
         }, deliver: deliver)
+        if continuous {
+            let (samples, writer) = Gateway.Samples.makeStream()
+            frames.continuous = writer
+            DispatchQueue.main.async { deliver(samples, 0) }
+        }
         node.installTap(onBus: 0, bufferSize: 960, format: input) { buffer, _ in frames.feed(buffer) }
         self.frames = frames
         try engine.start()
     }
 
+    func pause() {
+        paused = true
+        player.pause()
+        clip?.pause()
+    }
+    func resume() {
+        paused = false
+        if scheduled > 0 { player.play() }
+        clip?.play()
+    }
     func enqueue(_ pcm: Data, file: Bool) throws {
         if file {
             clip = try AVAudioPlayer(data: pcm)
-            guard clip?.play() == true else { throw Issue.service("朗读的音频格式不对") }
+            guard paused || clip?.play() == true else { throw Issue.service("Invalid audio format for Read aloud") }
             return
         }
         if !engine.isRunning { try engine.start() }
@@ -159,31 +176,33 @@ private final class Frames {
                 if let self, self.generation == ticket { self.scheduled -= 1 }
             }
         }
-        if !player.isPlaying { player.play() }
+        if !paused && !player.isPlaying { player.play() }
     }
 
     func drain() async throws {
-        while scheduled > 0 || clip?.isPlaying == true { try await Task.sleep(for: .milliseconds(35)) }
+        while paused || scheduled > 0 || clip?.isPlaying == true { try await Task.sleep(for: .milliseconds(35)) }
+        try Task.checkCancellation()
         silence()
     }
     func silence() {
         clip?.stop(); clip = nil
         generation += 1
+        if player.isPlaying || scheduled > 0 { player.stop() }
         scheduled = 0
-        if player.isPlaying { player.stop() }
-        if !tapped && engine.isRunning {
-            engine.stop()
-            if route > 0, engine.inputNode.isVoiceProcessingEnabled { try? engine.inputNode.setVoiceProcessingEnabled(false) }
-        }
+        paused = false
+        if frames == nil && engine.isRunning { stopEngine() }
     }
     func stopInput() {
-        guard tapped else { return }
+        guard let frames else { return }
         engine.inputNode.removeTap(onBus: 0)
-        frames = nil
+        frames.continuous?.finish()
+        self.frames = nil
         route += 1
-        if player.isPlaying { return }
+        if !player.isPlaying { stopEngine() }
+    }
+    private func stopEngine() {
         engine.stop()
-        if engine.inputNode.isVoiceProcessingEnabled { try? engine.inputNode.setVoiceProcessingEnabled(false) }
+        if route > 0, engine.inputNode.isVoiceProcessingEnabled { try? engine.inputNode.setVoiceProcessingEnabled(false) }
     }
     func shutdown() {
         silence()

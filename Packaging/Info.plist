@@ -5,15 +5,21 @@
     <key>CFBundleIdentifier</key><string>app.kite.desktop</string>
     <key>CFBundleName</key><string>Kite</string>
     <key>CFBundleDisplayName</key><string>Kite</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+    </array>
     <key>CFBundleExecutable</key><string>Kite</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>8</string>
-    <key>CFBundleShortVersionString</key><string>0.4.4</string>
+    <key>CFBundleVersion</key><string>10</string>
+    <key>CFBundleShortVersionString</key><string>0.5.0</string>
     <key>CFBundleIconFile</key><string>Kite</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>开启语音后，Kite 会将语音片段发送给你选择的听写或实时对话服务。</string>
-    <key>NSScreenCaptureUsageDescription</key><string>开启窗口共享后，Kite 会将每一步的前台窗口截图发送给你选择的服务。</string>
+    <key>NSMicrophoneUsageDescription</key><string>Kite transcribes speech on your Mac or sends audio to your chosen Dictation or Live service.</string>
+    <key>NSScreenCaptureUsageDescription</key><string>When screen awareness is on, Kite sends the entire display, including the menu bar and Dock, to your chosen Reasoning or Live service.</string>
 </dict>
 </plist>
