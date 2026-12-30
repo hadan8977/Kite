@@ -28,12 +28,13 @@ extension App {
         let review = String(localized: "This week’s review focused on three things. The biggest question was whether readers could see the conclusion at a glance. Next came the chart units, then the old links in the appendix.\n\nUpdate the cover before Wednesday. Move the conclusion below the title, keep the photo, and remove the extra date at the top right.\n\nCheck the charts on Thursday morning. Pages 2 and 6 use different units. Use tens of thousands of yuan on both and note that the figures run through the end of May.\n\nThe two old links in the appendix can wait until next week. The originals are still in the shared folder, so the links won’t affect this presentation.\n\nAsk Xiaoman Lin to review the cover and charts once more before Friday. Once the numbers are confirmed, export the final version.")
         for name in ["rest","live","connecting","input","draft","draft-long","listen","interject","look","think","act","confirm","confirm-draft","typing","keypress",
                      "reply","long","followup","speaking","working","service","access","failed","notice",
-                     "listen-long","act-long","work-long","reply-live","long-title","huge","huge-dark","confirm-long","failed-long","notice-long","mixed"] {
+                     "listen-long","act-long","work-long","reply-live","long-title","huge","huge-dark","confirm-long","failed-long","notice-long","mixed",
+                     "hold","hold-dark","talk","talk-dark","confirm-said"] {
             s.reset()
-            s.meter.level = 0
+            s.meter.level = 0; s.voice.level = 0; s.prior = nil
             s.compact = !["input","draft","draft-long","interject","followup"].contains(name)
             s.connecting = name == "connecting"
-            s.live = ["live","listen","interject","act","confirm","notice","listen-long","act-long","reply-live"].contains(name)
+            s.live = ["live","listen","interject","act","confirm","notice","listen-long","act-long","reply-live","hold","hold-dark","talk","talk-dark","confirm-said"].contains(name)
             s.draft = ""
             switch name {
             case "live": s.meter.level = 0.3
@@ -50,6 +51,15 @@ extension App {
                 if name == "confirm-draft" { s.compact = false; s.draft = String(localized: "Change it to Friday") }
             case "typing":
                 s.phase = .acting; s.doing = String(localized: "Typing “Start the next review when the user first speaks. Check that Kite finds the right window and that the user can take over at any time.”")
+            case "hold", "hold-dark":
+                s.prior = .acting; s.phase = .hearing; s.meter.level = 0.83
+                s.doing = String(localized: "Clicking Archive"); s.transcript = String(localized: "PDFs only")
+            case "talk", "talk-dark":
+                s.phase = .acting; s.voice.level = 0.7
+                s.doing = String(localized: "Clicking Archive"); s.caption = String(localized: "The second one is Thursday at 3 PM.")
+            case "confirm-said":
+                s.prior = .confirm; s.phase = .hearing; s.meter.level = 0.83
+                s.pending = String(localized: "Send to Xiaoman Lin"); s.transcript = String(localized: "Change it to Friday")
             case "keypress": s.phase = .acting; s.doing = String(localized: "Pressing Return")
             case "reply": s.caption = String(localized: "The second one is Thursday at 3 PM.")
             case "long", "followup":
@@ -85,7 +95,7 @@ extension App {
                 s.caption = String(localized: "Project Kite v2.3 review draft updated 🪁\n\nThe delivery date on page 12 is now June 18.\nhttps://example.com/reviews/2026/06/18/project-kite-v2.3.pdf\n\n3 attachments.")
             default: break
             }
-            window.appearance = NSAppearance(named: ["connecting","input","look","typing","long","access","notice","huge-dark"].contains(name) ? .darkAqua : .aqua)
+            window.appearance = NSAppearance(named: ["connecting","input","look","typing","long","access","notice","huge-dark","hold-dark","talk-dark"].contains(name) ? .darkAqua : .aqua)
             resize()
             await store(name, view: host)
         }

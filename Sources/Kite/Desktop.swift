@@ -300,6 +300,8 @@ struct Shot {
                 if let c = hit(CGPoint(x: origin.x + radius * cos(angle), y: origin.y + radius * sin(angle))), let p = middle(c), named(c) || part(c) { return (p, c.labels, nil, true) }
             }
         }
+        // A file name is meant to the letter. The folder may have changed since the line was written.
+        if other != nil, !elsewhere, name.contains(#/\.\w{1,5}$/#) { return (origin, [], "", false) }
         // The name is on screen but not here. A wrong file dragged away is worse than one more look.
         return (origin, own?.labels ?? [], elsewhere && a.verb != .drag ? other : nil, false)
     }
@@ -342,6 +344,7 @@ struct Shot {
         }
     }
     static func label(_ a: Action, _ shot: Shot?) -> String? {
+        if a.verb == .rm { return String(localized: "Delete") }
         if !a.at.isEmpty && Action.weighty(a.text) { return String(a.text.prefix(24)) }
         // A calculator's 删除 takes back one digit.
         if !a.at.isEmpty, let shot, app()?.bundleIdentifier != "com.apple.calculator",
@@ -532,6 +535,7 @@ struct Shot {
         }
         if a.verb == .save { return await Files.desk.save(a.text) }
         if a.verb == .mv { return await Files.desk.move(a.text) }
+        if a.verb == .rm { return await Files.desk.trash(a.text) }
         guard AXIsProcessTrusted() else { throw Issue.setup("Accessibility access denied") }
         // Shortcuts and browsers listen to the keyboard only in front.
         if a.verb.usesMouse { return try await pointer(a, shot, screen) }

@@ -103,6 +103,8 @@ private final class Frames {
     func shortCommand(_ value: Bool) { frames?.shortCommand(value) }
     func protectTurn(_ value: Bool) { frames?.protectTurn(value) }
     var inputLost: () -> Void = {}
+    // How loud Kite itself is at this moment.
+    var spoke: (Double) -> Void = { _ in }
     private var route = 0
     private var clip: AVAudioPlayer?
     private var paused = false
@@ -119,6 +121,12 @@ private final class Frames {
         }
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: playback)
+        player.installTap(onBus: 0, bufferSize: 1024, format: playback) { [weak self] buffer, _ in
+            guard let wave = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+            let sum = UnsafeBufferPointer(start: wave, count: Int(buffer.frameLength)).reduce(0) { $0 + $1 * $1 }
+            let level = min(1, Double((sum / Float(buffer.frameLength)).squareRoot()) * 7)
+            DispatchQueue.main.async { if let self, self.scheduled > 0, !self.paused { self.spoke(level) } }
+        }
     }
 
     nonisolated static func pcm(_ rate: Double) -> AVAudioFormat {
@@ -149,6 +157,7 @@ private final class Frames {
         paused = true
         player.pause()
         clip?.pause()
+        spoke(0)
     }
     func resume() {
         paused = false
@@ -173,7 +182,9 @@ private final class Frames {
         let ticket = generation
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in
-                if let self, self.generation == ticket { self.scheduled -= 1 }
+                guard let self, self.generation == ticket else { return }
+                self.scheduled -= 1
+                if self.scheduled == 0 { self.spoke(0) }
             }
         }
         if !paused && !player.isPlaying { player.play() }
@@ -190,6 +201,7 @@ private final class Frames {
         if player.isPlaying || scheduled > 0 { player.stop() }
         scheduled = 0
         paused = false
+        spoke(0)
         if frames == nil && engine.isRunning { stopEngine() }
     }
     func stopInput() {

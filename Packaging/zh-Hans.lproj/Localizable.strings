@@ -106,7 +106,9 @@
 "Switch to the target app first" = "请先切到目标应用";
 "Opening" = "打开";
 "Writing" = "写";
+"Putting back" = "放回原处";
 "Moving" = "移动";
+"Deleting" = "删除";
 "Clicking" = "点击";
 "Selecting" = "选中";
 "Double-clicking" = "双击";

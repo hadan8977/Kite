@@ -3,7 +3,7 @@ import Foundation
 // What a model writes back. Plain text is speech. A line that opens with ">" is one action.
 public struct Action: Equatable, Sendable {
     public enum Verb: String, Sendable {
-        case open, read, save, mv, click, pick, double, triple, right, move, drag, scroll, type, key
+        case open, read, save, mv, rm, click, pick, double, triple, right, move, drag, scroll, type, key
         case point, ring, box, underline, arrow
         case say, ask, wait, think, done, note, remember, forget
         public var usesMouse: Bool { [.click, .pick, .double, .triple, .right, .move, .drag, .scroll].contains(self) }
@@ -27,6 +27,8 @@ public struct Action: Equatable, Sendable {
         guard let verb = Verb(rawValue: letters.lowercased()) else { return nil }
         var action = Action(verb: verb)
         rest = rest[letters.endIndex...]
+        // "> right click 450 238" is how anyone would say it.
+        if [.double, .triple, .right].contains(verb), let word = rest.prefixMatch(of: #/[\s-]*click\b/#) { rest = rest[word.range.upperBound...] }
         let needsEnd = verb == .drag || (verb.marks && verb != .point)
         let numbers = needsEnd ? 4 : (verb.usesMouse || verb.marks ? 2 : 0)
         var coordinates = rest
@@ -53,7 +55,7 @@ public struct Action: Equatable, Sendable {
         for (a, b) in [("\"", "\""), ("“", "”"), ("「", "」")] where text.count > 1 && text.hasPrefix(a) && text.hasSuffix(b) {
             text = String(text.dropFirst().dropLast())
         }
-        if text.isEmpty && [.open, .read, .save, .mv, .type, .key, .say, .ask, .note, .remember, .forget].contains(verb) { return nil }
+        if text.isEmpty && [.open, .read, .save, .mv, .rm, .type, .key, .say, .ask, .note, .remember, .forget].contains(verb) { return nil }
         action.text = verb == .type || verb == .save && !text.contains("\n") ? text.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\t", with: "\t") : text
         return action
     }
@@ -94,8 +96,8 @@ public struct Lines {
             return file?.joined(separator: "\n")
         }
         // Switched off, a model can still think in its reply. The drafts in there are no orders.
-        if line.contains(#/^<(think|analysis|summary)>/#) { thinking = true }
-        if thinking { thinking = !line.contains(#/<\/(think|analysis|summary)>/#); return nil }
+        if line.contains(#/^<\w*(think|analysis|summary|reasoning)\w*>/#) { thinking = true }
+        if thinking { thinking = !line.contains(#/<\/\w*(think|analysis|summary|reasoning)\w*>/#); return nil }
         // Models at times fall back on their own tool-call tags. The same line is in there.
         if !call.isEmpty || line.contains(#/^<\/?(｜DSML｜\s*)?(tool_calls?|tool_use|function_calls|calls|invoke|parameter)\b/#) {
             call += part + "\n"

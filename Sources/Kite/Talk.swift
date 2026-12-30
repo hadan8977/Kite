@@ -17,6 +17,8 @@ import KiteCore
     private var pending = Set<String>()
     private var input: String?
     private var answer = ""
+    // Someone has spoken, or a result has come, so words are expected. Doubao also likes to speak up unasked, and then makes things up.
+    private var due = false
 
     init(_ route: Route) { self.route = route }
 
@@ -76,7 +78,7 @@ import KiteCore
     private func listening(_ event: @escaping @MainActor (Event) -> Void) {
         pause?.cancel()
         guard wire == .seed else { return }
-        pause = Task { try? await Task.sleep(for:.seconds(3)); if !Task.isCancelled { event(.heard("")) } }
+        pause = Task { try? await Task.sleep(for:.seconds(5)); if !Task.isCancelled { event(.heard("")) } }
     }
 
     func close() {
@@ -158,6 +160,7 @@ import KiteCore
             try await line.send(["toolResponse":["functionResponses":rows]])
         case .seed:
             let rows: [JSON] = ids.map { ["call_id":$0,"role":"tool","content":[["type":"input_text","text":result]]] }
+            due = true
             try await line.send(["type":"conversation.item.create","items":rows])
         default:
             for id in ids { try await line.send(["type":"conversation.item.create","item":["type":"function_call_output","call_id":id,"output":result]]) }
@@ -186,17 +189,19 @@ import KiteCore
             if wire == .realtime { scheduleFrame(line) }
         case "conversation.item.input_audio_transcription.completed":
             pause?.cancel()
-            if let text = (row["transcript"] ?? row["text"]) as? String { event(.heard(text)) }
+            if let text = (row["transcript"] ?? row["text"]) as? String { due = due || !text.isEmpty; event(.heard(text)) }
         case "conversation.item.input_audio_transcription.failed": pause?.cancel(); event(.heard(""))
-        case "conversation.item.input_audio_transcription.delta" where wire == .seed: event(.hearing(delta)); listening(event)
+        case "conversation.item.input_audio_transcription.delta" where wire == .seed: due = due || !delta.isEmpty; event(.hearing(delta)); listening(event)
         // The server heard the user before the first word was written down.
         case "response.canceled":
             running = false
             if !cut { cut = true; event(.began) }
         case "response.created":
             running = true
-            cut = false
+            cut = wire == .seed && !due
+            due = false
             answer = ""
+            if cut { try await line.send(["type":"response.cancel"]) }
         case "response.done":
             running = false
             let status = (row["response"] as? JSON)?["status"] as? String

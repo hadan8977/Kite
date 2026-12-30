@@ -102,12 +102,14 @@ private struct Mic: View {
     }
 }
 
-// The logo is the status: wings open with the voice, beat while working, fold on failure.
+// The logo is the status: wings open with the voice, beat while working, fold on failure. When Kite talks they lift with its words.
 private struct Wings: View {
     @ObservedObject var meter: Meter
+    @ObservedObject var voice: Meter
     let phase: Session.Phase
     let beat: Double?
     let tile: Bool
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         let pose: Double = switch phase {
@@ -115,11 +117,13 @@ private struct Wings: View {
         case .failed: -11
         default: reduced ? 0 : 15 * meter.level
         }
+        // Glass washes out a shape in the label color, though not the words beside it.
         TimelineView(.animation(minimumInterval: 1/30, paused: beat == nil || reduced)) { clock in
             let time = clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000)
-            KiteMark(flap: beat.map { reduced ? 6 : 1 + 9 * sin(time * $0) } ?? pose).fill(tile ? Color(white: 0.07) : .primary)
+            KiteMark(flap: beat.map { reduced ? 6 : 1 + (9 - 5 * voice.level) * sin(time * $0) + 12 * voice.level } ?? pose).fill(!tile && scheme == .dark ? .white : Color(white: 0.07))
         }
         .animation(reduced ? nil : .easeOut(duration: 0.12), value: pose)
+        .animation(reduced ? nil : .easeOut(duration: 0.12), value: voice.level)
         .animation(reduced ? nil : .spring(duration: 0.3), value: beat == nil)
     }
 }
@@ -149,7 +153,7 @@ extension Session {
     static let edge: CGFloat = 18, wing: CGFloat = 20
 
     var status: String {
-        if !notice.isEmpty && !working && phase != .confirm { return notice }
+        if !notice.isEmpty && !working && !asking { return notice }
         switch phase {
         case .idle: return connecting ? String(localized: "Connecting") : live ? String(localized: "Listening") : String(localized: "Idle")
         case .hearing: return String(localized: "Listening")
@@ -163,16 +167,21 @@ extension Session {
     var resting: Bool { compact && phase == .idle && !live && !connecting && caption.isEmpty && notice.isEmpty }
     // The wings leave the field to the words, and come back when they have something to say.
     var winged: Bool { compact || phase != .idle || live || connecting }
-    var working: Bool { phase == .thinking || phase == .acting }
-    var beat: Double? { working ? 6 : phase == .reading ? 9 : connecting ? 4 : nil }
-    var wordFont: Font { phase == .confirm ? .lead : .entry }
+    // What the hands are at. Talking goes on beside it: the disc is the user's voice, the wings are Kite,
+    // the first line is the work, and the words below are what is being said.
+    var stance: Phase { prior ?? phase }
+    var working: Bool { stance == .thinking || stance == .acting }
+    var asking: Bool { stance == .confirm }
+    // The hands hold still while the user talks, and so do the wings.
+    var beat: Double? { phase == .hearing ? nil : working ? 6 : phase == .reading ? 9 : connecting ? 4 : nil }
+    var lineFont: Font { asking ? .lead : .entry }
     var keys: [Key] {
         var keys: [Key] = []
         if phase == .failed {
             if let recovery, recovery != .edit || compact && hasDraft { keys.append(.act(recovery)) }
-        } else if phase != .confirm && !caption.isEmpty { keys.append(.copy) }
+        } else if !asking && phase != .hearing && !caption.isEmpty { keys.append(.copy) }
         if !compact && hasDraft { keys.append(.send) }
-        if busy && phase != .confirm { keys.append(.stop) }
+        if busy && !asking { keys.append(.stop) }
         if compact && !busy && !caption.isEmpty { keys.append(.close) }
         if !compact && phase == .idle && !connecting && draft.isEmpty && caption.isEmpty && notice.isEmpty && drawing == nil { keys.append(.pen) }
         if live || connecting || (!compact && !hasDraft) { keys.append(.mic) }
@@ -188,25 +197,43 @@ extension Session {
             return width + 30
         }
     }
+    // What is asked for stands out. The particulars follow it.
+    private var question: (act: String, rest: String) {
+        guard let first = pending.prefixMatch(of: #/.+?(?:[。！？!?][”’」』）)"]*|\.(?=\s)|(?=\n))\s*/#), first.range.upperBound < pending.endIndex else { return (pending, "") }
+        return (first.output.trimmingCharacters(in: .whitespacesAndNewlines), String(pending[first.range.upperBound...]))
+    }
     var words: (line: String, prose: String) {
-        let occupied = controls
+        let occupied = controls, hearing = phase == .hearing, free = compact || draft.isEmpty
         func fits(_ text: String, in width: CGFloat = Session.wide) -> Bool {
-            !text.contains(where: \.isNewline) && Ruler.size(text, font: wordFont).width <= width - occupied
+            !text.contains(where: \.isNewline) && Ruler.size(text, font: lineFont).width <= width - occupied
         }
-        let free = compact || draft.isEmpty
-        if working {
-            if free && fits(doing, in: caption.isEmpty ? Self.wide : Self.page) { return (doing, caption) }
-            return ("", caption.isEmpty ? doing : doing + "\n" + caption)
+        // A few lines stand beside the wings. More of them go below, at full width.
+        func stands(_ text: String, _ lines: Int = 3) -> Bool {
+            compact && !text.isEmpty && Ruler.size(text, font: lineFont, width: Self.page - occupied).height
+                <= Ruler.size("国" + String(repeating: "\n国", count: lines - 1), font: lineFont).height
         }
-        if phase == .confirm { return compact && fits(pending) ? (pending, "") : ("", pending) }
-        if phase == .hearing { return free && fits(transcript) ? (transcript, "") : ("", transcript) }
+        func alone(_ text: String) -> (line: String, prose: String) {
+            free && (compact || hearing) && fits(text) || stands(text) ? (text, "") : ("", text)
+        }
+        // The last words stay until new ones take their place.
+        let heard = hearing && !transcript.isEmpty, said = heard ? transcript : caption
+        if asking {
+            let (act, rest) = question
+            if compact && fits(act) || stands(act, 2) { return (act, heard ? transcript : rest) }
+            return ("", heard ? transcript : pending)
+        }
+        if working && !task.isEmpty {
+            if free && fits(task, in: said.isEmpty ? Self.wide : Self.page) || stands(task) { return (task, said) }
+            return ("", said.isEmpty ? task : heard ? said : task + "\n" + said)
+        }
+        if working || hearing { return alone(said) }
         if !notice.isEmpty {
             let answer = caption == notice ? "" : caption
-            return free && fits(notice, in: answer.isEmpty ? Self.wide : Self.page) ? (notice, answer) : ("", notice)
+            return free && fits(notice, in: answer.isEmpty ? Self.wide : Self.page) || stands(notice) ? (notice, answer) : ("", notice)
         }
         if !compact { return ("", caption) }
-        if fits(caption) { return (caption, "") }
-        if phase == .failed { return ("", caption) }
+        let short = alone(caption)
+        if phase == .failed || short.prose.isEmpty { return short }
         let request = transcript.isEmpty ? history.first { $0.result == caption }?.request ?? "" : transcript
         return (request != caption && fits(request, in: Self.page) ? request : "", caption)
     }
@@ -214,22 +241,31 @@ extension Session {
     private func entry(_ width: CGFloat) -> CGFloat {
         compact || draft.isEmpty ? Self.row : max(Self.row, min(170, Ruler.size(draft, width: width - controls, leading: 0).height) + 22)
     }
+    func wraps(_ line: String) -> Bool {
+        compact && (line.contains(where: \.isNewline) || Ruler.size(line, font: lineFont).width > Self.wide - controls)
+    }
+    private func lineHeight(_ line: String) -> CGFloat { Ruler.size(line.replacing("\n", with: " "), font: lineFont).height }
+    // Puts the first line level with the wings.
+    func drop(_ line: String) -> CGFloat { (Self.row - lineHeight(line) + 2) / 2 }
+    func rowHeight(_ line: String) -> CGFloat {
+        wraps(line) ? Self.row + Ruler.size(line, font: lineFont, width: Self.page - controls).height - lineHeight(line) : Self.row
+    }
     func proseHeight(_ text: String) -> CGFloat {
         guard !text.isEmpty else { return 0 }
         let screen = app?.window?.screen ?? NSScreen.main
         let limit = min(420, floor((screen?.visibleFrame.height ?? 700) * 0.6))
-        return min(limit, Ruler.size(text, font: wordFont, width: Self.page - Self.edge * 2).height)
+        return min(limit, Ruler.size(text, width: Self.page - Self.edge * 2).height)
     }
     var size: CGSize {
         if resting { return CGSize(width: Self.dot, height: Self.dot) }
         let (line, prose) = words
         let height = proseHeight(prose)
         var width = Self.wide
-        if height > 0 || !compact && entry(width) > Self.row { width = Self.page }
-        else if compact && phase != .hearing && phase != .reading && phase != .confirm {
+        if height > 0 || wraps(line) || !compact && entry(width) > Self.row { width = Self.page }
+        else if compact && !asking && (working || phase != .hearing && phase != .reading) {
             width = controls + (line.isEmpty ? 0 : Ruler.size(line).width)
         }
-        return CGSize(width: width, height: entry(width) + (height > 0 ? height + 18 : 0) + (phase == .confirm ? 46 : 0))
+        return CGSize(width: width, height: (compact ? rowHeight(line) : entry(width)) + (height > 0 ? height + 18 : 0) + (asking ? 46 : 0))
     }
     func pose(_ size: CGSize) -> Pose { Pose(size: size, keys: keys, winged: winged, phase: phase, lean: lean) }
 }
@@ -290,7 +326,7 @@ struct Bar: View {
     private var head: some View {
         let side = s.resting ? (Session.dot - Session.wing) / 2 : Session.edge
         return Button { app?.toggle() } label: {
-            Wings(meter: s.meter, phase: s.phase, beat: s.beat, tile: s.resting)
+            Wings(meter: s.meter, voice: s.voice, phase: s.phase, beat: s.beat, tile: s.resting)
                 .frame(width: Session.wing, height: Session.wing)
                 .padding(.leading, side).padding(.trailing, 8)
                 .frame(height: s.resting ? Session.dot : Session.row)
@@ -327,23 +363,28 @@ struct Bar: View {
             if s.winged { head }
             if !s.compact { field(line).padding(.vertical, 11).frame(width: s.size.width - s.controls).frame(minHeight: Session.row) }
             else if !line.isEmpty {
-                Text(line).font(s.wordFont).fixedSize().foregroundStyle(.primary).frame(height: Session.row)
-                    .allowsHitTesting(false).contentTransition(.identity).id(s.phase).transition(swap)
+                let wraps = s.wraps(line)
+                Text(line).font(s.lineFont).lineSpacing(4).fixedSize(horizontal: !wraps, vertical: true)
+                    .frame(width: wraps ? Session.page - s.controls : nil, alignment: .leading)
+                    .foregroundStyle(s.working && s.phase == .hearing && !s.task.isEmpty ? .secondary : .primary)
+                    .padding(.top, s.drop(line))
+                    .allowsHitTesting(false).contentTransition(.identity)
+                    .id(s.working && !s.task.isEmpty ? .acting : s.stance).transition(swap)
             }
             Spacer(minLength: 0)
             ForEach(s.keys, id: \.self) { button($0).frame(height: Session.row).transition(swap) }
         }
         .padding(.leading, s.winged ? 0 : Session.edge).padding(.trailing, s.keys.isEmpty ? 0 : 10)
-        .frame(minHeight: s.resting ? Session.dot : Session.row)
+        .frame(minHeight: s.resting ? Session.dot : s.compact ? s.rowHeight(line) : Session.row, alignment: .top)
     }
     @ViewBuilder private func sheet(width: CGFloat) -> some View {
-        let asking = s.phase == .confirm, hearing = s.phase == .hearing, prose = s.words.prose
+        let asking = s.asking, hearing = s.phase == .hearing && !s.transcript.isEmpty, prose = s.words.prose
         if asking || !prose.isEmpty {
             VStack(spacing: 0) {
                 if !prose.isEmpty {
                     ScrollViewReader { reader in
                         ScrollView {
-                            Text(prose).font(s.wordFont).lineSpacing(4).textSelection(.enabled)
+                            Text(prose).font(.entry).lineSpacing(4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).id("words")
                         }
                         .defaultScrollAnchor(hearing ? .bottom : .top)

@@ -235,7 +235,7 @@ final class Host: NSHostingView<Bar> {
     @objc func recent() { settings(.history) }
     func settings(_ page: Session.Page) {
         if pane != nil { present() }
-        else if !session.busy { open(settingsWindow(page)) }
+        else if !session.busy { open(settingsWindow(page)); pane?.makeFirstResponder(nil) }
     }
     func settingsWindow(_ page: Session.Page) -> NSWindow {
         let tabs = NSTabViewController()

@@ -79,6 +79,7 @@ struct ServiceForm: View {
 
 struct ShortcutRow: View {
     @ObservedObject var s: Session
+    @FocusState private var focused: Bool
     var body: some View {
         let key = s.shortcut ?? .saved, listening = s.recorder == .listening
         HStack(spacing: 10) {
@@ -90,6 +91,9 @@ struct ShortcutRow: View {
             } label: {
                 (listening ? Text("Press keys…") : Text(key.label)).frame(minWidth: 64)
             }
+            // The system rings it in its accent, and blue belongs to the logo.
+            .focused($focused).focusEffectDisabled()
+            .overlay { if focused || listening { Capsule().strokeBorder(.primary.opacity(0.45), lineWidth: 1.5).padding(-3) } }
             .accessibilityLabel("Show Kite shortcut")
             .accessibilityValue(listening ? Text("Press keys…") : Text(key.spoken))
         }

@@ -96,10 +96,45 @@ actor Files {
         return nil
     }
 
+    // What this request has moved. A model that has to recall ten names gets one wrong; this list does not.
+    private var moves = [(from: URL, to: URL, made: URL?)](), fresh = false
+    // The next move belongs to a new request. Until then the last one can still be taken back.
+    func renew() { fresh = true }
+    private func back() -> String? {
+        guard !moves.isEmpty else { return "Nothing of yours to put back" }
+        var stuck = [String]()
+        for (from, to, made) in moves.reversed() {
+            do { try files.moveItem(at: to, to: from); whole[from.path] = whole.removeValue(forKey: to.path) } catch { stuck.append(to.path) }
+            if let made, (try? files.contentsOfDirectory(atPath: made.path))?.isEmpty == true { try? files.removeItem(at: made) }
+        }
+        moves = []
+        return stuck.isEmpty ? nil : "Not put back: " + stuck.joined(separator: ", ")
+    }
+    private func log(_ from: URL, _ to: URL, _ made: URL? = nil) {
+        if fresh { moves = []; fresh = false }
+        moves.append((from, to, made))
+    }
+    // A name may hold spaces, but only a path starts with a slash.
+    private func split(_ text: String) -> [String] { text.split(separator: #/\s+(?:->|→)?\s*(?=["']?~?\/)/#).map(String.init) }
+    // The files a line names, as they are on disk. None when one of them is missing.
+    func named(_ text: String) -> [URL] {
+        let paths = split(text).filter { $0.contains("/") }, found = paths.compactMap { place($0) }.filter { files.fileExists(atPath: $0.path) }
+        return found.count == paths.count ? found.map { URL(filePath: $0.path, directoryHint: .checkFileSystem) } : []
+    }
+    func trash(_ text: String) -> String? {
+        let all = named(text)
+        guard !all.isEmpty else { return "Not all of these are there, nothing was deleted" }
+        for url in all {
+            var to: NSURL?
+            do { try files.trashItem(at: url, resultingItemURL: &to) } catch { return "Not deleted: " + url.lastPathComponent }
+            if let to { log(url, to as URL) }
+        }
+        return nil
+    }
     // Moves or renames one item, making the folders on the way. It never lands on another.
     func move(_ text: String) -> String? {
-        // A name may hold spaces, but only a path starts with a slash.
-        let ends = text.split(separator: #/\s+(?:->|→)?\s*(?=~\/|\/)/#).map(String.init)
+        if text == "back" { return back() }
+        let ends = split(text)
         guard ends.count == 2, let from = place(ends[0]), var to = place(ends[1], exact: true) else { return ends.count == 2 ? Self.outside : "Write it as: old path new path" }
         var folder: ObjCBool = false
         guard files.fileExists(atPath: from.path) else { return "No such file" }
@@ -110,8 +145,10 @@ actor Files {
         }
         guard !files.fileExists(atPath: to.path) || to.path.lowercased() == from.path.lowercased() else { return "That name is taken there, nothing was moved" }
         do {
-            try files.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let folder = to.deletingLastPathComponent(), made = files.fileExists(atPath: folder.path) ? nil : folder
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
             try files.moveItem(at: from, to: to)
+            log(from, to, made)
             whole[to.path] = whole.removeValue(forKey: from.path)
         } catch { return "Not moved" }
         return nil
