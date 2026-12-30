@@ -58,7 +58,6 @@ struct Line {
     }
     func sendText(_ text: String) async throws {
         switch route.wire {
-        case .live: try await send(["realtimeInput":["text":text]])
         case .qwenTTS:
             try await send(["type":"input_text_buffer.append","text":text])
             try await send(["type":"input_text_buffer.commit"])
@@ -254,6 +253,9 @@ extension Gateway {
         case .sse:
             req = try route.request()
             body = ["req_params":["text":text,"speaker":route.voice,"audio_params":["format":"pcm","sample_rate":24000] as JSON] as JSON]
+        case .seedTTS:
+            req = try route.request("text-to-speech/\(route.voice)/streaming")
+            body = ["text":text,"model_id":route.model,"output_format":["format":"pcm","sample_rate":24000] as JSON]
         case .interactions:
             req = try route.request("interactions")
             body = ["model":route.model,"input":text,"stream":true,"store":false,"response_format":["type":"audio"],
@@ -272,6 +274,16 @@ extension Gateway {
         req.httpBody = try JSONSerialization.data(withJSONObject:body)
         let (bytes,response) = try await session.bytes(for:req)
         try check(response, name:route.lead)
+        if service == .seedTTS {
+            var played = false
+            for try await line in bytes.lines {
+                guard let row = try? JSONSerialization.jsonObject(with:Data(line.utf8)) as? JSON else { continue }
+                if row["event"] as? String == "error" { throw broken }
+                if let pcm = (row["audio"] as? String).flatMap({ Data(base64Encoded:$0) }) { await output(pcm); played = true }
+            }
+            guard played else { throw broken }
+            return
+        }
         if service == .sse || service == .interactions {
             var played = false
             for try await line in bytes.lines where line.hasPrefix("data:") {

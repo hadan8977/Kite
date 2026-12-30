@@ -2,7 +2,8 @@ import Foundation
 import KiteCore
 
 @MainActor final class Talk {
-    enum Event { case ready, began, heard(String), answer(String), audio(Data), act(String, String), over }
+    // The voice only listens, talks and lets itself be interrupted. What has to be done goes to the reasoning model.
+    enum Event { case ready, began, hearing(String), heard(String), answer(String), audio(Data), act(String), over }
     private typealias JSON = Gateway.JSON
     private let route: Route
     private var wire: Wire { route.wire }
@@ -20,9 +21,9 @@ import KiteCore
     init(_ route: Route) { self.route = route }
 
     private func setup(_ line: Line, _ rules: String) async throws {
-        let lines = ["type":"string","description":"One action per line, in the form given in the instructions"]
-        let parameters: JSON = ["type":"object","properties":["lines":lines],"required":["lines"]]
-        var tool: JSON = ["name":"act","description":"Act on the Mac or point at things on it","parameters":parameters]
+        let task = ["type":"string","description":"What the user said, word for word"]
+        let parameters: JSON = ["type":"object","properties":["task":task],"required":["task"]]
+        var tool: JSON = ["name":"act","description":"Does things on the Mac, points at things on the screen, works with files, keeps watch, remembers, and reports back. Not for questions you can answer yourself","parameters":parameters]
         let voice = route.voice
         if wire == .live {
             let config: JSON = ["responseModalities":["AUDIO"],"speechConfig":["voiceConfig":["prebuiltVoiceConfig":["voiceName":voice]]]]
@@ -30,6 +31,14 @@ import KiteCore
                 "systemInstruction":["parts":[["text":rules]]],"tools":[["functionDeclarations":[tool]]],
                 "inputAudioTranscription":JSON(),"outputAudioTranscription":JSON(),"contextWindowCompression":["slidingWindow":JSON()]]
             return try await line.configure(setup)
+        }
+        if wire == .seed {
+            tool["type"] = "function"
+            let audio: JSON = ["input":["format":["type":"pcm","rate":16000] as JSON],
+                               "output":["format":["type":"pcm_s16le","rate":24000] as JSON,"voice":voice] as JSON]
+            try await line.send(["type":"session.create","session":["model":route.model,"instructions":rules,"audio":audio,"tools":[tool]] as JSON,
+                                 "extension":["video":["frame_format":"JPEG","frame_rate":2] as JSON]])
+            return try await line.wait(for:"session.created")
         }
         let vad = ["type":"semantic_vad"]
         var settings: JSON = ["instructions":rules]
@@ -62,7 +71,16 @@ import KiteCore
         try await line.configure(settings)
     }
 
+    // Words that began and never ended, an echo for one, must not hold the hands for good.
+    private var pause: Task<Void, Never>?
+    private func listening(_ event: @escaping @MainActor (Event) -> Void) {
+        pause?.cancel()
+        guard wire == .seed else { return }
+        pause = Task { try? await Task.sleep(for:.seconds(3)); if !Task.isCancelled { event(.heard("")) } }
+    }
+
     func close() {
+        pause?.cancel()
         frame?.cancel()
         frame = nil
         line?.close()
@@ -78,7 +96,7 @@ import KiteCore
         answer = ""
         self.line = line
         // Omni accepts frames only after its first successful audio send.
-        self.screen = wire == .realtime || wire == .live ? screen : nil
+        self.screen = wire == .grok || wire == .omni ? nil : screen
         defer { close() }
         try await withTaskCancellationHandler {
             do { try await setup(line,rules) } catch is URLError { throw line.lost }
@@ -92,7 +110,7 @@ import KiteCore
                         try await line.audio(pcm)
                         guard self.line?.socket === line.socket else { return }
                         if wire == .omni { self.screen = screen }
-                        if (wire == .live || wire == .omni), ContinuousClock.now >= next {
+                        if [.live,.omni,.seed].contains(wire), ContinuousClock.now >= next {
                             scheduleFrame(line)
                         }
                     }
@@ -119,27 +137,33 @@ import KiteCore
         } onCancel: { line.close() }
     }
 
-    func say(_ text: String) async throws {
-        guard let line else { throw CancellationError() }
-        cut = running
-        if running { try await line.send(["type":"response.cancel"]) }
+    // The user typed instead: whatever is being said ends here.
+    func hush() async throws {
         drop()
-        try await refresh(line)
-        try await line.sendText(text)
+        guard running, let line else { return }
+        cut = true
+        if wire != .live { try await line.send(["type":"response.cancel"]) }
     }
 
-    func report(_ id: String, _ result: String) async throws {
-        guard let line, pending.contains(id) else { return }
+    // Answers every open request. False when none is waiting, so nobody will say it.
+    func report(_ result: String) async throws -> Bool {
+        guard let line, !pending.isEmpty else { return false }
         try await refresh(line)
-        guard pending.contains(id) else { return }
-        if wire == .live {
-            let response: JSON = ["id":id,"name":"act","response":["result":result]]
-            try await line.send(["toolResponse":["functionResponses":[response]]])
-        } else {
-            try await line.send(["type":"conversation.item.create","item":["type":"function_call_output","call_id":id,"output":result]])
+        let ids = pending
+        guard !ids.isEmpty else { return false }
+        pending.removeAll()
+        switch wire {
+        case .live:
+            let rows: [JSON] = ids.map { ["id":$0,"name":"act","response":["result":result]] }
+            try await line.send(["toolResponse":["functionResponses":rows]])
+        case .seed:
+            let rows: [JSON] = ids.map { ["call_id":$0,"role":"tool","content":[["type":"input_text","text":result]]] }
+            try await line.send(["type":"conversation.item.create","items":rows])
+        default:
+            for id in ids { try await line.send(["type":"conversation.item.create","item":["type":"function_call_output","call_id":id,"output":result]]) }
         }
-        pending.remove(id)
         try await continueReply(line)
+        return true
     }
 
     // The user moved on: results still under way no longer matter. A spoken approval keeps them.
@@ -152,16 +176,23 @@ import KiteCore
         try await line.send(["type":"response.create"])
     }
 
-    private func receive(_ row: JSON, _ line: Line, _ event: (Event) -> Void) async throws {
+    private func receive(_ row: JSON, _ line: Line, _ event: @escaping @MainActor (Event) -> Void) async throws {
         let delta = row["delta"] as? String ?? ""
         switch row["type"] as? String {
-        case "input_audio_buffer.speech_started":
-            event(.began)
+        case "input_audio_buffer.speech_started","conversation.item.input_audio_transcription.started":
+            event(.began); listening(event)
             cut = running
             if running && wire == .omni { try await line.send(["type":"response.cancel"]) }
             if wire == .realtime { scheduleFrame(line) }
         case "conversation.item.input_audio_transcription.completed":
-            if let text = row["transcript"] as? String { event(.heard(text)) }
+            pause?.cancel()
+            if let text = (row["transcript"] ?? row["text"]) as? String { event(.heard(text)) }
+        case "conversation.item.input_audio_transcription.failed": pause?.cancel(); event(.heard(""))
+        case "conversation.item.input_audio_transcription.delta" where wire == .seed: event(.hearing(delta)); listening(event)
+        // The server heard the user before the first word was written down.
+        case "response.canceled":
+            running = false
+            if !cut { cut = true; event(.began) }
         case "response.created":
             running = true
             cut = false
@@ -171,23 +202,27 @@ import KiteCore
             let status = (row["response"] as? JSON)?["status"] as? String
             if status == "failed" { throw line.lost }
             if status == "cancelled" { drop() }
-            event(.over)
+            // A reply that only hands over a task is followed by the spoken one.
+            if !resume { event(.over) }
             try await continueReply(line)
         case _ where cut: break
-        case "response.output_audio_transcript.delta","response.audio_transcript.delta":
+        case "response.output_audio_transcript.delta","response.audio_transcript.delta","response.output_text.delta":
             answer += delta
             event(.answer(answer))
         case "response.output_audio.delta","response.audio.delta":
             if let pcm = Data(base64Encoded:delta) { event(.audio(pcm)) }
         case "response.function_call_arguments.done":
-            guard row["name"] as? String == "act", let id = row["call_id"] as? String,
-                  let json = row["arguments"] as? String,
-                  let args = try JSONSerialization.jsonObject(with:Data(json.utf8)) as? JSON,
-                  let lines = args["lines"] as? String else { throw line.lost }
+            let tasks = (row["items"] as? [JSON] ?? [row]).compactMap { call -> String? in
+                guard call["name"] as? String == "act", let id = call["call_id"] as? String,
+                      let args = (call["arguments"] as? String).flatMap({ try? JSONSerialization.jsonObject(with:Data($0.utf8)) }) as? JSON,
+                      let task = args["task"] as? String else { return nil }
+                pending.insert(id)
+                return task
+            }
+            guard !tasks.isEmpty else { throw line.lost }
             running = true
-            pending.insert(id)
-            resume = true
-            event(.act(id,lines))
+            resume = wire != .seed
+            event(.act(tasks.joined(separator:"; ")))
         default: break
         }
     }
@@ -217,9 +252,9 @@ import KiteCore
         }
         for call in calls {
             guard call["name"] as? String == "act", let id = call["id"] as? String,
-                  let lines = (call["args"] as? JSON)?["lines"] as? String else { continue }
+                  let task = (call["args"] as? JSON)?["task"] as? String else { continue }
             pending.insert(id)
-            event(.act(id,lines))
+            event(.act(task))
         }
         if let text = (content["outputTranscription"] as? JSON)?["text"] as? String {
             answer += text
@@ -250,12 +285,12 @@ import KiteCore
             try await Task.sleep(until:next,clock:.continuous)
             let stamp = screen.changed
             if wire != .realtime { next = .now.advanced(by:.seconds(1)) }
-            let omni = wire == .omni
+            let omni = wire == .omni || wire == .seed
             guard let jpeg = try? await Desktop.capture(screen, width: omni ? 1280 : 1920, height: omni ? 720 : .infinity,
                                                        under: omni ? 189_999 : .max).jpeg, !jpeg.isEmpty else { return }
             do {
                 switch wire {
-                case .omni:
+                case .omni, .seed:
                     try await line.send(["type":"input_image_buffer.append","image":jpeg.base64EncodedString()])
                 case .live:
                     try await line.send(["realtimeInput":["video":["mimeType":"image/jpeg","data":jpeg.base64EncodedString()]]])

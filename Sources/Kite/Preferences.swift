@@ -15,6 +15,8 @@ enum Vault {
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let bytes = result as? Data else { return "" }
         return String(decoding: bytes, as: UTF8.self)
     }
+    // Doubao's dictation once had a key of its own.
+    static func key(_ account: String) -> String { let key = load(account); return key.isEmpty && account == Route(.speak).account ? load("Speech") : key }
     static func save(_ key: String, _ value: String) throws {
         var q = query(key)
         let bytes = [kSecValueData as String: Data(value.utf8)]
@@ -62,7 +64,7 @@ enum Vault {
         }
         let accounts = routes.filter { $0.wire != .mac }.map { ($0.channel.index, $0.account) }
         loadingKeys = Task {
-            let keys = await Task.detached(priority: .userInitiated) { accounts.map { Vault.load($0.1) } }.value
+            let keys = await Task.detached(priority: .userInitiated) { accounts.map { Vault.key($0.1) } }.value
             for ((i, account), key) in zip(accounts, keys) {
                 guard vault[account] == nil else { continue }
                 vault[account] = key
@@ -91,6 +93,7 @@ enum Vault {
             if case .route(var route)? = item, route.channel == channel, route.provider.supports(channel) {
                 // Before 0.4.4 all audio routes stored the unused Chat default.
                 if channel != .decide && route.wire == .chat { route.wire = Route(channel, route.provider).wire }
+                if route.wire == .sse && route.model == "seed-tts-2.0" && route.voice == "zh_female_vv_uranus_bigtts" { return Route(.speak, .volc) }
                 return route.provider == .ai && ["gpt-5-mini", "gpt-transcribe"].contains(route.model) ? Route(channel, .ai) : route
             }
             removed.insert(channel)
@@ -110,6 +113,7 @@ enum Vault {
     private func borrow(_ i: Int) {
         guard routes[i].key.isEmpty, let lender = routes.first(where: { !$0.key.isEmpty && $0.shares(routes[i]) }) else { return }
         routes[i].key = lender.key
+        vault[routes[i].account] = lender.key; changed.insert(routes[i].account)
     }
     func setKey(_ i: Int, _ value: String) {
         let route = routes[i]
@@ -166,7 +170,7 @@ enum Vault {
         if vault[account] == nil {
             if !routes[i].address.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
             guard !Task.isCancelled else { return }
-            let key = await Task.detached { Vault.load(account) }.value
+            let key = await Task.detached { Vault.key(account) }.value
             if vault[account] == nil { vault[account] = key }
         }
         guard !Task.isCancelled, routes[i].account == account, routes[i].key.isEmpty else { return }

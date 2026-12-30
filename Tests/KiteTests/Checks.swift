@@ -84,6 +84,7 @@ import KiteCore
         var lines = Lines()
         check(lines.feed("好的\n> click 1") == ["好的"] && lines.feed(" 2 存储\n") == ["> click 1 2 存储"])
         check(lines.feed("<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"think\">\n先想想。\n</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n") == ["> think "])
+        check(lines.feed("<tool_use>\n{\"name\": \"click\", \"input\": {\"x\": 157, \"y\": 220, \"text\": \"A \\\"b\\\"\"}}\n</tool_use>\n> done\n") == ["> click 157 220 A \"b\"", "> done"])
         check(lines.feed("<tool_call>\n<invoke name=\"read\">\n<parameter name=\"path\">~/Desktop</parameter>\n</invoke>\n</tool_call>\n> done\n") == ["> read ~/Desktop", "> done"])
         check(lines.feed("<｜DSML｜ invoke name=\"click\">\n<｜DSML｜ parameter name=\"x\">157</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"y\">220</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>", last: true) == ["> click 157 220"])
         check(lines.feed("<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"save\">\n<｜DSML｜ parameter name=\"path\">~/a.html</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"text\"><a>\n  <b></｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n") == ["> save ~/a.html\n<a>\n  <b>"])

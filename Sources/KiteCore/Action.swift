@@ -97,11 +97,18 @@ public struct Lines {
         if line.contains(#/^<(think|analysis|summary)>/#) { thinking = true }
         if thinking { thinking = !line.contains(#/<\/(think|analysis|summary)>/#); return nil }
         // Models at times fall back on their own tool-call tags. The same line is in there.
-        if !call.isEmpty || line.contains(#/^<\/?(｜DSML｜\s*)?(tool_calls?|function_calls|calls|invoke|parameter)\b/#) {
+        if !call.isEmpty || line.contains(#/^<\/?(｜DSML｜\s*)?(tool_calls?|tool_use|function_calls|calls|invoke|parameter)\b/#) {
             call += part + "\n"
-            guard line.contains(#/<\/(｜DSML｜\s*)?(tool_calls?|function_calls|calls|invoke)>/#),
+            guard line.contains(#/<\/(｜DSML｜\s*)?(tool_calls?|tool_use|function_calls|calls|invoke)>/#),
                   call.matches(of: #/<(｜DSML｜\s*)?parameter\b/#).count <= call.matches(of: #/<\/(｜DSML｜\s*)?parameter>/#).count else { return nil }
             defer { call = "" }
+            // Or as JSON, whose values come in the order they were written.
+            if let match = call.firstMatch(of: #/"name"\s*:\s*"(\w+)"\s*,\s*"(input|arguments|parameters)"\s*:\s*\{(?<values>(?s:.*))\}/#) {
+                let values = match.values.matches(of: #/"\w+"\s*:\s*(?<value>"(\\.|[^"\\])*"|-?[\d.]+)/#).map { value in
+                    (try? JSONDecoder().decode(String.self, from: Data(value.output.value.utf8))) ?? String(value.output.value)
+                }
+                return "> \(match.1) " + values.joined(separator: match.1 == "save" ? "\n" : " ")
+            }
             guard let verb = call.firstMatch(of: #/invoke name="(\w+)"/#)?.1 else { return nil }
             let values = call.matches(of: #/parameter name="(?<name>\w+)"[^>]*>(?<value>(?s:.*?))<\/(｜DSML｜\s*)?parameter>/#).map(\.output).filter { $0.name != "action" }.map(\.value)
             return "> \(verb) " + values.joined(separator: verb == "save" ? "\n" : " ")

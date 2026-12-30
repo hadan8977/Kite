@@ -291,10 +291,13 @@ struct Shot {
         }
         if let near { return (near.0, near.1, nil, true) }
         if blind { return (origin, [], "", false) }
+        // "罗小姐 低" means the button 低 in that row, not the box next to it.
+        func part(_ c: Control?) -> Bool { c.map { $0.live && $0.labels.contains { !Command.clean($0).isEmpty && Command.clean(name).contains(Command.clean($0)) } } ?? false }
+        if part(own) { return (origin, own?.labels ?? [], nil, true) }
         for radius in stride(from: 16.0, through: 96, by: 16) {
             for i in 0..<8 {
                 let angle = Double(i) * .pi / 4
-                if let c = hit(CGPoint(x: origin.x + radius * cos(angle), y: origin.y + radius * sin(angle))), let p = middle(c), named(c) { return (p, c.labels, nil, true) }
+                if let c = hit(CGPoint(x: origin.x + radius * cos(angle), y: origin.y + radius * sin(angle))), let p = middle(c), named(c) || part(c) { return (p, c.labels, nil, true) }
             }
         }
         // The name is on screen but not here. A wrong file dragged away is worse than one more look.

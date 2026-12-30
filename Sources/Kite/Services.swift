@@ -17,8 +17,8 @@ enum Channel: String, CaseIterable, Codable {
         switch self {
         case .decide: [.chat,.responses,.messages,.generate]
         case .listen: [.multipart,.realtime,.sauc,.qwenASR,.live,.stt,.scribe,.mac]
-        case .speak: [.wav,.pcm,.realtime,.sse,.qwenTTS,.interactions,.tts,.eleven]
-        case .talk: [.realtime,.live,.omni,.grok]
+        case .speak: [.wav,.pcm,.realtime,.seedTTS,.sse,.qwenTTS,.interactions,.tts,.eleven]
+        case .talk: [.realtime,.live,.omni,.grok,.seed]
         }
     }
 }
@@ -28,7 +28,7 @@ enum Wire: String, Codable {
     case chat = "OpenAI Chat Completions", responses = "OpenAI Responses", messages = "Anthropic Messages", generate = "Gemini generateContent"
     case multipart = "Audio Transcriptions", wav = "Audio Speech · WAV", pcm = "Audio Speech · PCM"
     case realtime = "OpenAI Realtime", live = "Gemini Live", interactions = "Gemini Interactions"
-    case sauc = "豆包 SAUC", sse = "豆包 TTS · SSE", qwenASR = "Qwen ASR", qwenTTS = "Qwen TTS", omni = "Qwen Omni"
+    case sauc = "豆包 SAUC", sse = "豆包 TTS · SSE", seedTTS = "豆包 TTS 3.0", seed = "豆包 Realtime", qwenASR = "Qwen ASR", qwenTTS = "Qwen TTS", omni = "Qwen Omni"
     case stt = "Grok STT", tts = "Grok TTS", grok = "Grok Voice", scribe = "ElevenLabs Scribe", eleven = "ElevenLabs TTS"
 
     var name: String {
@@ -36,10 +36,12 @@ enum Wire: String, Codable {
         case .mac: String(localized: "Mac")
         case .sauc: String(localized: "Doubao SAUC")
         case .sse: String(localized: "Doubao TTS · SSE")
+        case .seedTTS: String(localized: "Doubao TTS 3.0")
+        case .seed: String(localized: "Doubao Realtime")
         default: rawValue
         }
     }
-    var socket: Bool { [.realtime,.live,.sauc,.qwenASR,.qwenTTS,.omni,.stt,.grok,.scribe].contains(self) }
+    var socket: Bool { [.realtime,.live,.sauc,.qwenASR,.qwenTTS,.omni,.seed,.stt,.grok,.scribe].contains(self) }
     var streaming: Bool { self != .multipart }
 }
 
@@ -61,7 +63,8 @@ enum Provider: String, CaseIterable, Codable {
         case (.mac, .listen): return (.mac, "", "", "")
         case (.volc, .listen): return (.sauc, "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async", "volc.seedasr.sauc.duration", "")
         case (.volc, .decide): return (.chat, "https://ark.cn-beijing.volces.com/api/v3", "doubao-seed-2-2-turbo-261215", "")
-        case (.volc, .speak): return (.sse, "https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse", "seed-tts-2.0", "zh_female_vv_uranus_bigtts")
+        case (.volc, .speak): return (.seedTTS, "https://voice.cn-beijing.volces.com/api/v3", "doubao-seed-tts-3.0", "multi_female_tuanzi_v3_uranus_bigtts")
+        case (.volc, .talk): return (.seed, "wss://openspeech.bytedance.com/api/v3/realtime", "1.3.0.0", "multi_female_tuanzi_v3_uranus_bigtts")
         case (.ali, .listen): return (.qwenASR, qwen, "qwen3-asr-flash-realtime", "")
         case (.ali, .decide): return (.chat, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.7-plus", "")
         case (.ali, .speak): return (.qwenTTS, qwen, "qwen3-tts-flash-realtime", "Cherry")
@@ -156,6 +159,8 @@ struct Route: Codable, Equatable {
         return URL(string: "https://" + page)
     }
     var endpoint: String {
+        // Voices of the second generation live on their own address.
+        if provider == .volc && wire == .sse { return "https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse" }
         guard let base = provider.template(channel)?.endpoint else { return address }
         if provider == .ali && !address.isEmpty {
             return base.replacingOccurrences(of: "dashscope.aliyuncs.com", with: address + ".cn-beijing.maas.aliyuncs.com")
@@ -165,8 +170,8 @@ struct Route: Codable, Equatable {
     var host: String { URLComponents(string: endpoint)?.host ?? "" }
     var slot: String { "\(channel.index):" + (provider == .custom ? wire.rawValue : provider.rawValue) }
     var account: String {
-        if provider == .volc && channel == .listen { return "Speech" }
-        if provider == .volc && channel == .decide { return "Ark" }
+        // One key opens all of Doubao Speech. Kept per service, an old one stayed behind when it was replaced.
+        if provider == .volc { return channel == .decide ? "Ark" : "2:豆包:" }
         return "\(channel.index):\(provider.rawValue):\(address)"
     }
     @discardableResult func validate(listing: Bool = false) throws -> URLComponents {
@@ -190,6 +195,7 @@ struct Route: Codable, Equatable {
                 request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Api-Connect-Id")
                 request.setValue("-1", forHTTPHeaderField: "X-Api-Sequence")
             }
+        case .seedTTS, .seed: request.setValue(key, forHTTPHeaderField: "X-Api-Key")
         case _ where key.isEmpty: break
         case .eleven, .scribe: request.setValue(key, forHTTPHeaderField: "xi-api-key")
         case .messages:
@@ -212,7 +218,7 @@ struct Route: Codable, Equatable {
         var url = try validate()
         let query: [String:String]
         switch wire {
-        case .live, .sauc: query = [:]
+        case .live, .sauc, .seed: query = [:]
         case .realtime where channel == .listen: query = ["intent": "transcription"]
         case .stt: query = ["model":model,"interim_results":"true"]
         case .scribe: query = ["model_id": model]

@@ -66,7 +66,7 @@ struct ServiceForm: View {
                 if route.wire != .tts {
                     HStack {
                         TextField("Model", text: $p.routes[i].model)
-                        if ![.sauc,.sse].contains(route.wire) {
+                        if ![.sauc,.sse,.seedTTS,.seed].contains(route.wire) {
                             ModelList(route: route, model: $p.routes[i].model).id(route.account + route.wire.rawValue)
                         }
                     }

@@ -14,7 +14,7 @@ struct Memo {
 // Everything said and done, as text. Recent rounds stay whole. Older ones fold into one running account that
 // keeps the words, the notes and the names of what was touched, and drops screens and coordinates.
 struct Memory {
-    static let look = "New screen.", watching = look + " If what you are waiting for is not there yet, write only > wait 30. If it is, > say so first, then go on or > wait again."
+    static let look = "New screen.", watching = look + " If what you are waiting for is not there yet, write only > wait 30. If it is, > say so first, then go on or > wait again. If something came up for someone else or about something else, > note it and > wait, never > say it."
     private(set) var memos: [Memo] = [], past = ""
     // What went by while nobody asked, one line each. It stays in memory and is never written to disk.
     private var seen = [String]()
