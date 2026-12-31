@@ -125,6 +125,10 @@ import KiteCore
         guard let (xs, ys) = cells(box) else { return 1 }
         return ys.reduce(0) { sum, y in xs.reduce(sum) { let i = y * 192 + $1; return $0 + max(0, abs(Int(grid[i]) - Int(grid[i + 1])) - 2) + max(0, abs(Int(grid[i]) - Int(grid[i + 192])) - 2) } }
     }
+    func dark(_ box: CGRect) -> Bool? {
+        guard let (xs, ys) = cells(box) else { return nil }
+        return ys.reduce(0) { sum, y in xs.reduce(sum) { $0 + Int(grid[y * 192 + $1]) } } < 110 * xs.count * ys.count
+    }
     // What a part of the screen looked like, to tell later whether that has gone.
     struct Scrap { let box: CGRect, cells: [UInt8], since = ContinuousClock.now }
     func scrap(_ box: CGRect) -> Scrap { Scrap(box: box, cells: cells(box).map { xs, ys in ys.flatMap { y in xs.map { grid[y * 192 + $0] } } } ?? []) }

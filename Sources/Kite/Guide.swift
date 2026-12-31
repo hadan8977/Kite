@@ -107,7 +107,7 @@ struct Hand: View {
 struct Ring: View {
     @ObservedObject var taps: Taps
     var body: some View {
-        Circle().strokeBorder(Guide.ink, lineWidth: 2.5).keyframeAnimator(initialValue: 1.0, trigger: taps.count) { $0.scaleEffect(0.25 + 0.75 * $1).opacity(1 - $1) } keyframes: { _ in
+        Circle().strokeBorder(Guide.halo, lineWidth: 4).overlay { Circle().inset(by: 0.75).strokeBorder(Guide.ink, lineWidth: 2.5) }.keyframeAnimator(initialValue: 1.0, trigger: taps.count) { $0.scaleEffect(0.25 + 0.75 * $1).opacity(1 - $1 * $1) } keyframes: { _ in
             MoveKeyframe(0)
             LinearKeyframe(1, duration: 0.38, timingCurve: .easeOut)
         }
@@ -118,32 +118,27 @@ struct Hint: View {
     let guides: [Guide]
     // Where the bar and the words stand, and where the pointer comes from.
     var taken = [CGRect](), nest: CGPoint?
+    // Each label stands close to its mark, an arrow's at its tail, clear of the marks, the other labels, the bar and the words.
     private func anchors(_ size: CGSize) -> [CGPoint] {
-        let area = CGRect(origin: .zero, size: size)
+        let area = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8)
+        let marks = guides.map { $0.style == .point ? CGRect(origin: $0.from, size: CGSize(width: 30, height: 30)) : $0.bounds.insetBy(dx: -8, dy: -8) }
         var labels = [CGRect]()
-        let targets = guides.map { $0.bounds.insetBy(dx: -8, dy: -8) }
-        return guides.map { guide in
+        return zip(guides, marks).map { guide, mark in
             guard !guide.text.isEmpty else { return .zero }
-            let r = guide.bounds
-            let x = min(max(100, r.midX), size.width-100), y = min(max(32, r.midY), size.height-32)
-            var choices = [CGPoint(x:x,y:r.maxY+55), CGPoint(x:x,y:r.minY-40),
-                           CGPoint(x:r.maxX+123,y:y), CGPoint(x:r.minX-123,y:y)]
-            for row in 0...guides.count {
-                let d = CGFloat(row) * 64
-                for dx: CGFloat in [0, 200, -200] {
-                    choices += [CGPoint(x:x+dx,y:y+d), CGPoint(x:x+dx,y:y-d)]
-                }
+            let text = (guide.text as NSString).boundingRect(with: CGSize(width: 164, height: 40), options: .usesLineFragmentOrigin, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)]).size
+            let w = ceil(text.width) + 26, h = ceil(text.height) + 18, r = guide.style == .arrow ? CGRect(origin: guide.from, size: .zero) : mark
+            func side(_ dx: CGFloat, _ dy: CGFloat) -> CGRect {
+                CGRect(x: min(max(area.minX, r.midX + dx - w/2), area.maxX - w), y: min(max(area.minY, r.midY + dy - h/2), area.maxY - h), width: w, height: h)
             }
-            func box(_ p: CGPoint) -> CGRect { CGRect(x:p.x-96, y:p.y-30, width:192, height:60) }
-            let free = choices.filter { p in
-                let b = box(p)
-                return area.contains(b) && !labels.contains(where: { $0.intersects(b) })
+            let across = r.width/2 + 8 + w/2, along = r.height/2 + 8 + h/2
+            let sides = (0...guides.count).flatMap { row -> [CGRect] in
+                let d = CGFloat(row) * (h + 6)
+                return [side(0, along + d), side(0, -along - d), side(across, d), side(-across, d)]
             }
-            let clear = free.filter { p in !taken.contains { $0.intersects(box(p)) } }
-            let p = clear.first { p in !targets.contains { $0.intersects(box(p)) } }
-                ?? clear.first ?? free.first ?? CGPoint(x:x,y:y)
-            labels.append(box(p))
-            return p
+            func clear(_ others: [CGRect]) -> CGRect? { sides.first { side in !others.contains { $0.intersects(side) } } }
+            let box = clear(marks + labels + taken) ?? clear(labels + taken) ?? sides[0]
+            labels.append(box)
+            return CGPoint(x: box.midX, y: box.midY)
         }
     }
     var body: some View {

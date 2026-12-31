@@ -201,6 +201,10 @@ final class Host<V: View>: NSHostingView<V> {
             let y = session.flipped ? anchor.y - Self.head + Bar.gap + session.size.height + 8 : anchor.y - Bar.gap - session.size.height - 8 - size.height
             sheet.glass = CGRect(x: min(max(area.minX + Bar.gap, anchor.x - size.width / 2), area.maxX - Bar.gap - size.width).rounded(), y: y.rounded(), width: size.width, height: size.height)
         }
+        // Glass turns dark over dark things, a moment after it has appeared. It is told beforehand.
+        if !sheet.panel.isVisible, let dark = session.screen.dark(CGRect(x: sheet.glass.minX, y: top - sheet.glass.maxY, width: size.width, height: size.height)) {
+            sheet.panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        }
         sheet.show(rising: sheet.seat?.rising ?? session.flipped)
         tidy()
     }
@@ -217,7 +221,9 @@ final class Host<V: View>: NSHostingView<V> {
                     session.screen.clutter(CGRect(x: box.minX, y: top - box.maxY, width: w, height: h)))
         }
         if let here = seat(p.x - w / 2, p.y - h / 2, from: 0, 0), here.cost == 0 { return here.seat }
-        return [seat(p.x + gap, y, from: -8, 0), seat(x, p.y + gap, from: 0, 8), seat(x, p.y - gap - h, from: 0, -8), seat(p.x - gap - w, y, from: 8, 0)].compactMap { $0 }.min { $0.cost < $1.cost }?.seat
+        // Above it every new line pushes the others up, so that is only for when the rest is full.
+        return [seat(p.x + gap, y, from: -8, 0), seat(x, p.y - gap - h, from: 0, -8), seat(p.x - gap - w, y, from: 8, 0), seat(x, p.y + gap, from: 0, 8)].compactMap { $0 }
+            .min { a, b in (a.seat.rising ? a.cost * 2 + 900 : a.cost) < (b.seat.rising ? b.cost * 2 + 900 : b.cost) }?.seat
     }
     // The user looks at what is behind the words, and it shows through.
     private func hover() {
@@ -642,7 +648,7 @@ final class Host<V: View>: NSHostingView<V> {
         Task { [count = taps.count] in
             try? await Task.sleep(for: .milliseconds(60))
             guard taps.count == count, self.place == place else { return }
-            ring.setFrameOrigin(CGPoint(x: place.x - 24, y: top - place.y - 24)); ring.orderFrontRegardless(); rings.count += 1
+            ring.setFrameOrigin(CGPoint(x: place.x - 21, y: top - place.y - 27)); ring.orderFrontRegardless(); rings.count += 1
             try? await Task.sleep(for: .milliseconds(420))
             if taps.count == count { ring.orderOut(nil) }
         }
