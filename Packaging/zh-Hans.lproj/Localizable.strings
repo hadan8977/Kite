@@ -183,6 +183,7 @@
 "Allowed" = "已允许";
 "Allow %@" = "允许%@";
 "Provider" = "服务商";
+"Decision model" = "决策模型";
 "API key" = "密钥";
 "Paste API key" = "粘贴密钥";
 "Get key" = "获取";

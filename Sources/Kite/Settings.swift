@@ -355,7 +355,12 @@ struct SettingsView: View {
             switch page {
             case .general: general
             case .voice: voice
-            case .model: Section { ServiceRows(p: p, lane: .decide) }
+            case .model:
+                Section { ServiceRows(p: p, lane: .decide) }
+                Section {
+                    Toggle("Decision model", isOn: $p.judging)
+                    if p.judging { ServiceRows(p: p, lane: .judge) }
+                }
             case .history: history
             case .usage: statistics
             }

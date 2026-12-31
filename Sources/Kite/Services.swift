@@ -2,7 +2,7 @@ import Foundation
 import KiteCore
 
 enum Channel: String, CaseIterable, Codable {
-    case listen = "听写", decide = "决策", speak = "朗读", talk = "实时对话"
+    case listen = "听写", decide = "决策", speak = "朗读", talk = "实时对话", judge = "判断"
     var index: Int { Self.allCases.firstIndex(of: self)! }
 
     var formats: [Wire] {
@@ -11,12 +11,14 @@ enum Channel: String, CaseIterable, Codable {
         case .listen: [.multipart,.realtime,.sauc,.qwenASR,.live,.stt,.scribe,.mac]
         case .speak: [.wav,.pcm,.realtime,.seedTTS,.sse,.qwenTTS,.interactions,.tts,.eleven]
         case .talk: [.realtime,.live,.omni,.grok,.seed]
+        case .judge: [.systemOne,.decisions,.geminiDecisions]
         }
     }
 }
 
 enum Wire: String, Codable {
     case mac = "Mac"
+    case systemOne = "System One", decisions = "OpenAI Decisions", geminiDecisions = "Gemini Decisions"
     case chat = "OpenAI Chat Completions", responses = "OpenAI Responses", messages = "Anthropic Messages", generate = "Gemini generateContent"
     case multipart = "Audio Transcriptions", wav = "Audio Speech · WAV", pcm = "Audio Speech · PCM"
     case realtime = "OpenAI Realtime", live = "Gemini Live", interactions = "Gemini Interactions"
@@ -34,7 +36,7 @@ enum Wire: String, Codable {
         }
     }
     var socket: Bool { [.realtime,.live,.sauc,.qwenASR,.qwenTTS,.omni,.seed,.stt,.grok,.scribe].contains(self) }
-    var streaming: Bool { self != .multipart }
+    var streaming: Bool { ![.multipart,.systemOne,.decisions,.geminiDecisions].contains(self) }
 }
 
 typealias Template = (wire: Wire, endpoint: String, model: String, voice: String)
@@ -61,16 +63,19 @@ enum Provider: String, CaseIterable, Codable {
         case (.ali, .decide): return (.chat, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.7-plus", "")
         case (.ali, .speak): return (.qwenTTS, qwen, "qwen3-tts-flash-realtime", "Cherry")
         case (.ali, .talk): return (.omni, qwen, "qwen3.5-omni-flash-realtime", "Tina")
+        case (.ali, .judge): return (.systemOne, "https://dashscope.aliyuncs.com/compatible-mode/v1", "decision-model", "")
         case (.deep, .decide): return (.chat, "https://api.deepseek.com", "deepseek-flash", "")
         case (.kimi, .decide): return (.chat, "https://api.moonshot.cn/v1", "kimi-k3.2-flash", "")
         case (.ai, .listen): return (.realtime, openAI, "gpt-live-transcribe", "")
         case (.ai, .decide): return (.responses, "https://api.openai.com/v1", "gpt-6.1-terra", "")
         case (.ai, .speak): return (.realtime, openAI, "gpt-realtime-2.1-mini", "marin")
         case (.ai, .talk): return (.realtime, openAI, "gpt-realtime-2.1", "marin")
+        case (.ai, .judge): return (.decisions, "https://api.openai.com/v1", "gpt-6-luna", "")
         case (.gemini, .listen): return (.live, live, "gemini-transcribe-live-1", "")
         case (.gemini, .decide): return (.chat, "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-helium", "")
         case (.gemini, .speak): return (.interactions, "https://generativelanguage.googleapis.com/v1beta", "gemini-3.8-flash-tts", "Kore")
         case (.gemini, .talk): return (.live, live, "gemini-live-1", "Kore")
+        case (.gemini, .judge): return (.geminiDecisions, "https://generativelanguage.googleapis.com/v1beta", "gemini-decision-2", "")
         case (.claude, .decide): return (.messages, "https://api.anthropic.com/v1", "claude-opus-5-6", "")
         case (.grok, .listen): return (.stt, "wss://api.grok.com/v1/stt", "grok-voice-transcribe-2.0", "")
         case (.grok, .decide): return (.responses, "https://api.grok.com/v1", "grok-4.7", "")
@@ -108,7 +113,7 @@ struct Route: Codable, Hashable {
     var wire: Wire
     enum CodingKeys: CodingKey { case channel, provider, model, voice, address, wire }
     init(_ channel: Channel, _ provider: Provider = .volc) {
-        let provider = channel == .talk && !provider.supports(.talk) ? .ali : provider
+        let provider = (channel == .talk || channel == .judge) && !provider.supports(channel) ? .ali : provider
         self.channel = channel; self.provider = provider
         (wire, _, model, voice) = provider.template(channel) ?? (channel.formats[0], "", "", "")
     }
@@ -196,7 +201,7 @@ struct Route: Codable, Hashable {
         case .messages:
             request.setValue(key, forHTTPHeaderField: "x-api-key")
             request.setValue(provider == .claude ? "2026-10-21" : "2023-06-01", forHTTPHeaderField: "anthropic-version")
-        case .generate,.live,.interactions: request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        case .generate,.live,.interactions,.geminiDecisions: request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         default: request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         }
         return request

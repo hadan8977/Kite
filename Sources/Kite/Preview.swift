@@ -171,6 +171,11 @@ extension App {
         p.move(1, to: "https://api.anthropic.com/v1"); p.setKey(1, "fixture-secret"); p.routes[1].model = "claude-opus-5-6"
         answer(1, "")
         await page("model-custom", .model)
+        p.judging = true
+        await page("model-judge", .model)
+        p.setKey(4, "fixture-secret"); answer(4, "")
+        await page("model-judge-dark", .model, dark: true)
+        p.judging = false
         await page("voice", .voice)
         await page("voice-dark", .voice, dark: true)
         p.readAloud = true

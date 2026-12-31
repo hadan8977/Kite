@@ -692,12 +692,12 @@ What goes into a file, a form or a message is in the language of that document a
         return !unsure && same(words)
     }
     // Everything within earshot comes in. For whom it was, and whether it is all, is a question of its own: small, and quick to answer.
-    private static let whom = """
-You hear whatever is said near a Mac. Kite, the assistant on it, works the computer and answers questions. For whom was the last sentence? Answer with one word.
-kite: a wish, a question, a remark or a hello for the assistant, also when it is about somebody else, and any reply to what Kite said just before. In doubt it is kite
-people: said to another person, in the room or on the phone, or to nobody
-half: broken off, the rest is still to come
-
+    private static let about = "You hear whatever is said near a Mac. Kite, the assistant on it, works the computer and answers questions. For whom was the last sentence?"
+    private static let sides: KeyValuePairs = [
+        "kite": "a wish, a question, a remark or a hello for the assistant, also when it is about somebody else, and any reply to what Kite said just before. In doubt it is kite",
+        "people": "said to another person, in the room or on the phone, or to nobody",
+        "half": "broken off, the rest is still to come"]
+    private static let cases = """
 打开浏览器 → kite
 你好 → kite
 听得到我说话吗？ → kite
@@ -720,11 +720,8 @@ what's this? → kite
 (Kite: 现在九点。) 那能不能 → half
 """
     // Only while there is something to stop.
-    private static let halt = """
-
-Kite is at work right now. One more answer is possible:
-stop: wants the work itself to end or pause now, in whatever words. A change to it, or leaving out a part of it, is kite
-
+    private static let ends = "wants the work itself to end or pause now, in whatever words", goes = "A change to it, or leaving out a part of it, is kite"
+    private static let halts = """
 先别弄了 → stop
 够了，不用再找了 → stop
 你先停下来等我一下 → stop
@@ -744,16 +741,35 @@ that's enough, leave it → stop
         return task
     }
     private func whose(_ words: String) async -> String {
-        let said = (approval == nil ? caption : pending).replacing("\n", with: " ").suffix(200)
-        let answer = Task { [brain = settings.brain, bill, rules = Self.whom + (work != nil && !unsure ? Self.halt : "")] in
+        let said = (approval == nil ? caption : pending).replacing("\n", with: " ").suffix(200), halting = work != nil && !unsure
+        let line = (said.isEmpty ? "" : "(Kite: \(said)) ") + words
+        let answer = Task { [brain = settings.brain, judge = settings.judge, bill] in
+            if let judge {
+                let whom = Gateway.Question(id: "whom", ask: Self.about + "\n\nExamples:\n" + Self.cases, options: Self.sides)
+                let stop = Gateway.Question(id: "stop", ask: "Kite is at work right now. Does the last sentence stop it?\n\nExamples (kite means no):\n" + Self.halts, options: ["true": Self.ends, "false": Self.goes])
+                if let odds = try? await Gateway.judge(judge, ["last_sentence": line], halting ? [whom, stop] : [whom], session: bill) {
+                    return odds["stop"]?["true"] ?? 0 > 0.7 ? "stop" : odds["whom"]?.max { $0.value < $1.value }?.key ?? ""
+                }
+            }
+            let rules = Self.about + " Answer with one word.\n" + Self.sides.map { $0 + ": " + $1 }.joined(separator: "\n") + "\n\n" + Self.cases
+                + (halting ? "\n\nKite is at work right now. One more answer is possible:\nstop: \(Self.ends). \(Self.goes)\n\n" + Self.halts : "")
             var memory = Memory(), word = ""
-            memory.add(.user, (said.isEmpty ? "" : "(Kite: \(said)) ") + words)
+            memory.add(.user, line)
             do { for try await part in Gateway.think(brain, rules: rules, memory: memory, deep: false, session: bill) { word += part } } catch {}
             return word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
         let late = Task { try await Task.sleep(for: .seconds(1.5)); answer.cancel() }
         defer { late.cancel() }
         return await withTaskCancellationHandler { await answer.value } onCancel: { answer.cancel() }
+    }
+    // What a press does, when the words on it only sound as if it sent or deleted something. Money, permissions and what no Trash keeps are always asked about.
+    private func deed(_ label: String?, _ a: Action, _ shot: Shot?) async -> String? {
+        guard let label, a.verb.usesMouse, !settings.trusting, Action.kinds(label).isDisjoint(with: Action.grave), let judge = settings.judge else { return label }
+        let press = Gateway.Question(id: "press", ask: "The assistant is about to press this for the user. What does the press itself do, at once and for good? What the user wants in the end does not count.", options: [
+            "send": "sends, posts or publishes something to other people", "delete": "deletes, erases or throws away something", "pay": "pays, orders or transfers money",
+            "none": "none of these: opens, looks, selects, writes a draft, goes back"])
+        let odds = try? await Gateway.judge(judge, ["app": shot?.app ?? "", "pressed": label, "user_asked": goals.last ?? ""], [press], session: bill)
+        return odds?["press"]?["none"] ?? 0 > 0.9 ? nil : label
     }
     func submit() {
         let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1180,7 +1196,7 @@ Only act knows how the work stands: never say that something is done, found or b
                         r.failed = true; return
                     }
                 default:
-                    let label = Desktop.label(a, shot)
+                    let label = await deed(Desktop.label(a, shot), a, shot)
                     if label != nil, try await more() { later(line); return }
                     let verb: [Action.Verb:LocalizedStringResource] = [.open:"Opening",.save:"Writing",.mv:"Moving",.rm:"Deleting",.click:"Clicking",.pick:"Selecting",.double:"Double-clicking",.triple:"Selecting the line",.right:"Right-clicking",.move:"Moving",
                         .drag:"Dragging",.scroll:"Scrolling",.key:"Pressing",.type:"Typing"]

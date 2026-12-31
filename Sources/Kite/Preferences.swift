@@ -52,6 +52,7 @@ enum Appearance: String {
     }
     @Published var routes = Channel.allCases.map { Route($0, $0 == .listen ? .mac : .volc) }
     @AppStorage("conversation") var conversation = false
+    @AppStorage("judging") var judging = false
     @AppStorage("input") var input = ""
     @AppStorage("guideOnly") var guideOnly = false
     @AppStorage("trusting") var trusting = false
@@ -79,6 +80,8 @@ enum Appearance: String {
     var brain: Route { routes[1] }
     var tts: Route { routes[2] }
     var microphone: Route { conversation ? routes[3] : asr }
+    // The decision model, for small questions with few answers.
+    var judge: Route? { judging && routes[4].ready ? routes[4] : nil }
     // The services that receive earlier turns as context.
     var minds: [Route] { [routes[1], routes[3]] }
 
@@ -120,8 +123,9 @@ enum Appearance: String {
                          "阶跃星辰":"api.stepfun.com/v1", "MiniMax":"api.minimax.cn/anthropic/v1", "Groq":"api.groq.com/openai/v1"]
         let saved = (try? JSONDecoder().decode([Saved].self, from: data)) ?? []
         var removed = Set<Channel>()
-        let routes = Channel.allCases.map { channel -> Route in
+        var routes = Channel.allCases.map { channel -> Route in
             let item = saved.indices.contains(channel.index) ? saved[channel.index] : nil
+            if channel == .judge && item == nil { return Route(.judge) }
             if case .route(var route)? = item, route.channel == channel, route.provider.supports(channel) {
                 // Before 0.4.4 all audio routes stored the unused Chat default.
                 if channel != .decide && route.wire == .chat { route.wire = Route(channel, route.provider).wire }
@@ -129,7 +133,7 @@ enum Appearance: String {
                 return route.provider == .ai && ["gpt-5-mini", "gpt-transcribe"].contains(route.model) ? Route(channel, .ai) : route
             }
             removed.insert(channel)
-            if channel == .talk { return Route(.talk) }
+            if channel == .talk || channel == .judge { return Route(channel) }
             var route = Route(channel, .custom)
             guard case .old(let old)? = item, old["channel"] == channel.rawValue, let name = old["provider"],
                   let endpoint = endpoints[name], !(name == "MiniMax" && channel == .speak) else { return route }
@@ -138,6 +142,9 @@ enum Appearance: String {
             route.voice = old["voice"] ?? ""
             if name == "MiniMax" { route.wire = .messages }
             return route
+        }
+        if saved.count == Channel.judge.index, let workspace = routes.first(where: { $0.provider == .ali }) {
+            routes[4].address = workspace.address
         }
         return (routes, removed)
     }
@@ -162,7 +169,9 @@ enum Appearance: String {
         // A service of one's own starts from what is on show.
         if provider == .custom && old.wire != .mac { next = old; next.address = old.endpoint; next.key = ""; next.provider = .custom }
         parked[old.slot] = old; parked[old.slot]?.key = ""
-        routes[i] = parked[next.slot] ?? next
+        next = parked[next.slot] ?? next
+        if provider == .ali, let workspace = routes.first(where: { $0.provider == .ali }) { next.address = workspace.address }
+        routes[i] = next
         borrow(i)
         if routes[i].key.isEmpty { routes[i].key = vault[routes[i].account] ?? "" } else { setKey(i, routes[i].key) }
     }
@@ -182,6 +191,7 @@ enum Appearance: String {
             routes[j].address = address
             routes[j].key = vault[routes[j].account] ?? ""
         }
+        if provider == .ali { for j in routes.indices where routes[j].provider == .ali { borrow(j) } }
     }
     // Finds the key kept for a newly chosen service.
     func recall(_ i: Int) async {

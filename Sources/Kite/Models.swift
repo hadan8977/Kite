@@ -40,7 +40,7 @@ extension Gateway {
                 let row = item as? JSON ?? [:]
                 let value = row["id"] ?? row["model_id"] ?? row["model"] ?? row["name"] ?? item
                 guard var name = value as? String, !name.isEmpty else { continue }
-                if name.hasPrefix("models/") && [.generate,.live,.interactions].contains(route.wire) { name.removeFirst(7) }
+                if name.hasPrefix("models/") && [.generate,.live,.interactions,.geminiDecisions].contains(route.wire) { name.removeFirst(7) }
                 names.insert(name)
             }
             let cursor: URLQueryItem

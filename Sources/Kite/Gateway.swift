@@ -53,6 +53,43 @@ enum Gateway {
             guard heard else { throw Issue.hint("Read aloud was interrupted") }
         case .talk:
             try await Talk(route).check()
+        case .judge:
+            let hello = Question(id: "hello", ask: "Is this a greeting?", options: ["true": "a greeting", "false": "anything else"])
+            guard try await judge(route, ["text": "Hi"], [hello])["hello"]?.isEmpty == false else { throw Issue.service("No response") }
+        }
+    }
+
+    // A question to a decision model. It writes nothing: every option comes back with its odds. "true" and "false" make it a yes or a no, and "true" comes back.
+    struct Question { let id: String, ask: String, options: KeyValuePairs<String, String> }
+    static func judge(_ route: Route, _ state: [String: String], _ questions: [Question], session bill: UUID? = nil) async throws -> [String: [String: Double]] {
+        let openAI = route.wire == .decisions, gemini = route.wire == .geminiDecisions, plain = openAI || gemini
+        var asked = [(id: String, row: JSON)]()
+        for q in questions {
+            let options = q.options.map { ($0.key, $0.value) }, both = options.map(\.0) == ["true", "false"]
+            var row: JSON = ["type": both ? openAI ? "predicate" : "noul" : "choice", "instructions": q.ask]
+            if !openAI { row["criteria"] = Dictionary(uniqueKeysWithValues: options.map { (both && gemini ? $0.0 + "_description" : $0.0, $0.1) }) }
+            else {
+                row["name"] = q.id
+                if both { row["instructions"] = q.ask + "\n\nYes: \(options[0].1)\nNo: \(options[1].1)" }
+                else { row["choices"] = options.map { ["value": $0.0, "description": $0.1] } }
+            }
+            asked.append((q.id, row))
+        }
+        let facts: Any = plain ? String(decoding: try JSONSerialization.data(withJSONObject: state, options: .sortedKeys), as: UTF8.self) : state
+        let body: JSON = ["model": route.model, plain ? "input" : "state": facts,
+                          "questions": openAI ? asked.map(\.row) as Any : Dictionary(uniqueKeysWithValues: asked.map { ($0.id, $0.row) })]
+        var request = try route.request(plain ? "decisions" : "systemone")
+        request.timeoutInterval = 2
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await session.data(for: request)
+        try check(response, name: route.lead)
+        let answer = try JSONSerialization.jsonObject(with: data) as? JSON ?? [:]
+        await Usage.book.add(Count(answer), model: route.model, session: bill, sent: request.httpBody?.count ?? 0)
+        let named = (answer["answers"] as? [JSON] ?? []).compactMap { row in (row["name"] as? String).map { ($0, row) } }
+        return (answer["answers"] as? [String: JSON] ?? Dictionary(named) { first, _ in first }).mapValues { row in
+            if let yes = (row["noul"] ?? row["probability"]) as? Double { return ["true": yes] }
+            let listed = (row["probabilities"] as? [JSON] ?? []).compactMap { odds in (odds["value"] as? String).map { ($0, odds["probability"] as? Double ?? 0) } }
+            return row["probabilities"] as? [String: Double] ?? Dictionary(listed) { first, _ in first }
         }
     }
 
