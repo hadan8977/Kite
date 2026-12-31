@@ -114,7 +114,7 @@ public struct Lines {
         // Some models close a line with a tag of their own.
         let line = part.trimmingCharacters(in: .whitespaces).replacing(#/^([>＞].*?)(<\/(br|parameter|invoke|\s*｜DSML｜[^>]*)>)+$/#) { String($0.output.1) }
         if file != nil {
-            guard line.wholeMatch(of: #/[>＞]\s*end/#) != nil else { file?.append(part); return nil }
+            guard line.wholeMatch(of: #/[>＞]\s*end/#) != nil else { file?.append(part.replacing(#/(<\/\s*｜DSML｜[^>]*>)+\s*$/#, with: "")); return nil }
             defer { file = nil }
             return file?.joined(separator: "\n")
         }
