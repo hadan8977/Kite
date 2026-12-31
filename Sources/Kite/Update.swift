@@ -8,7 +8,7 @@ import Sparkle
     // Fetched and waiting for a quiet moment.
     private var install: (() -> Void)?, ready: Task<Void, Never>?
     @Published private var checkable = false
-    var free: Bool { install != nil || checkable }
+    var free: Bool { install != nil || checkable || previewing }
     static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
 
     // Only the packaged app knows where its updates are.
@@ -28,7 +28,7 @@ import Sparkle
             if newValue { wait() } else { ready?.cancel() }
         }
     }
-    var available: Bool { controller != nil }
+    var available: Bool { controller != nil || previewing }
     func check() { if let install { install() } else { controller?.checkForUpdates(nil) } }
     private func wait() {
         ready?.cancel()

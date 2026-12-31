@@ -44,30 +44,31 @@ struct Welcome: View {
         .frame(maxHeight: .infinity).padding(.top, 28)
     }
 
-    // Most people pick a name and paste a key. Addresses and formats wait behind 自定义.
+    // Most people pick a name and paste a key. Addresses and formats wait behind 自定义, whose first row leads back.
     private var custom: Bool { p.brain.provider == .custom }
     private var service: some View {
         VStack(spacing: 0) {
             HStack {
                 title("Connect a service")
-                let mode: LocalizedStringKey = custom ? "Back" : "Custom"
-                Button(mode) { p.adopt(custom ? .volc : .custom) }
-                    .buttonStyle(.plain).font(.label).foregroundStyle(.secondary).padding(.top, 52).padding(.trailing, 30)
+                if !custom {
+                    Button("Custom") { p.choose(1, .custom) }
+                        .buttonStyle(.plain).font(.label).foregroundStyle(.secondary).padding(.top, 52).padding(.trailing, 30)
+                }
             }
             if !custom {
                 LazyVGrid(columns: Array(repeating: GridItem(spacing: 8), count: 3), spacing: 8) {
                     ForEach(Provider.groups.joined().filter { $0.supports(.decide) }, id: \.self) { provider in
                         let on = p.brain.provider == provider
-                        Button(provider.name) { p.adopt(provider) }
+                        Button(provider.name) { p.choose(1, provider) }
                             .buttonStyle(PillStyle(solid: on)).accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }.padding(.horizontal, 20).padding(.top, 24)
             }
             Form {
-                if custom { ServiceForm(p: p, lane: .decide, setup: true) }
-                else { Section { KeyRow(p: p, lane: 1) } }
+                Section { if custom { ServiceRows(p: p, lane: .decide) } else { KeyRow(p: p, lane: .decide) } }
             }
         }
+        .onChange(of: p.brain.provider) { p.adopt(p.brain.provider) }
     }
     private var access: some View {
         VStack(spacing: 0) {

@@ -139,7 +139,7 @@ extension Gateway {
                     case .generate where route.model.contains("/"): throw Issue.service("Invalid Gemini model name")
                     case .generate: (try route.request("models/\(route.model):streamGenerateContent"),
                                      ["systemInstruction":["parts":[["text":rules]]],"contents":messages])
-                    default: throw Issue.service("Choose a format for Reasoning")
+                    default: throw Issue.service("Invalid address or model for \(route.lead)")
                     }
                     if gemini { request.url?.append(queryItems: [URLQueryItem(name:"alt", value:"sse")]) }
                     else {
@@ -210,7 +210,7 @@ extension Gateway {
                             if type == "message_delta", report != nil { report?.output = count.output }
                             else { report = count; if type == "message_start" { report?.output = 0 } }
                         }
-                        if row["error"] != nil && !(row["error"] is NSNull) || type == "error" || type == "response.failed" { throw unwelcome(data) ? Refused() : Issue.service("Reasoning failed") }
+                        if row["error"] != nil && !(row["error"] is NSNull) || type == "error" || type == "response.failed" { throw unwelcome(data) ? Refused() : Issue.service("The model failed") }
                         // A reply that ran out of room ends in half a line, and half a file must not be saved.
                         let choice = (row["choices"] as? [JSON])?.first, candidate = (row["candidates"] as? [JSON])?.first
                         let ending = choice?["finish_reason"] ?? candidate?["finishReason"] ?? (row["delta"] as? JSON)?["stop_reason"]

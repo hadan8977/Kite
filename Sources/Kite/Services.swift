@@ -3,14 +3,6 @@ import KiteCore
 
 enum Channel: String, CaseIterable, Codable {
     case listen = "听写", decide = "决策", speak = "朗读", talk = "实时对话"
-    var name: String {
-        switch self {
-        case .listen: String(localized: "Dictation")
-        case .decide: String(localized: "Reasoning")
-        case .speak: String(localized: "Speech")
-        case .talk: String(localized: "Live")
-        }
-    }
     var index: Int { Self.allCases.firstIndex(of: self)! }
 
     var formats: [Wire] {
@@ -106,7 +98,7 @@ enum Provider: String, CaseIterable, Codable {
     }
 }
 
-struct Route: Codable, Equatable {
+struct Route: Codable, Hashable {
     var channel: Channel
     var provider: Provider
     var model: String
@@ -123,6 +115,16 @@ struct Route: Codable, Equatable {
     var preset: Bool { model == provider.template(channel)?.model }
     var rate: Double { wire == .realtime ? 24000 : 16000 }
     var ready: Bool { wire == .mac || !key.isEmpty && (try? validate()) != nil }
+    // Grok has one model for speech and does not ask for its name.
+    private var named: Bool { (wire == .tts || !model.isEmpty) && (![.speak,.talk].contains(channel) || !voice.isEmpty) }
+    var complete: Bool { !key.isEmpty && !endpoint.isEmpty && named }
+    var trimmed: Route {
+        var route = self
+        for field in [\Route.key, \Route.model, \Route.voice, \Route.address] {
+            route[keyPath: field] = route[keyPath: field].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return route
+    }
     // One key covers every route of the same provider. Doubao keeps speech and Ark apart; custom hosts never share.
     func shares(_ other: Route) -> Bool {
         provider != .custom && provider == other.provider && address == other.address &&
@@ -131,7 +133,8 @@ struct Route: Codable, Equatable {
     // Who refuses, in an error. A Chinese sentence goes on right behind it.
     var lead: String {
         let name = (wire == .sauc ? .volc : provider).name
-        return name + (name.last!.isASCII ? " " : "") + ([.listen, .speak].contains(channel) ? channel.name : "")
+        let part = channel == .listen ? String(localized: "Dictation") : channel == .speak ? String(localized: "Speech") : ""
+        return name + (name.last!.isASCII ? " " : "") + part
     }
     var console: URL? {
         let page: String
@@ -160,20 +163,20 @@ struct Route: Codable, Equatable {
         return base
     }
     var host: String { URLComponents(string: endpoint)?.host ?? "" }
-    var slot: String { "\(channel.index):" + (provider == .custom ? wire.rawValue : provider.rawValue) }
+    var slot: String { "\(channel.index):\(provider.rawValue)" }
     var account: String {
         // One key opens all of Doubao Speech. Kept per service, an old one stayed behind when it was replaced.
         if provider == .volc { return channel == .decide ? "Ark" : "2:豆包:" }
         return "\(channel.index):\(provider.rawValue):\(address)"
     }
     @discardableResult func validate(listing: Bool = false) throws -> URLComponents {
-        let issue = Issue.service("Invalid address or model for \(channel.name)")
+        let issue = Issue.service("Invalid address or model for \(lead)")
         if provider == .ali && !address.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) { throw issue }
         guard let url = URLComponents(string: endpoint), url.scheme == (wire.socket ? "wss" : "https"), url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
               channel.formats.contains(wire), !key.contains(where: \.isNewline) else { throw issue }
         if listing { return url }
-        guard !model.isEmpty, !model.contains(where: \.isNewline), ![.speak,.talk].contains(channel) || !voice.isEmpty else { throw issue }
+        guard named, !model.contains(where: \.isNewline) else { throw issue }
         return url
     }
     func authorizedRequest(_ url: URL, cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy) -> URLRequest {
