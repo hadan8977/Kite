@@ -12,8 +12,8 @@ struct Shot {
     }
 
     var scene: String {
-        // Said only in the rules, far from the picture, it was forgotten: things without a name were then placed by their pixels.
-        let scale = "\nPlaces run from 0 to 1000 across the picture and from 0 to 1000 down, 0 0 is the top left."
+        // Said in the rules and once more beside the picture. With either alone the model slips into pixels, on a canvas or in a plain window.
+        let scale = "\nCoordinates are normalized to 0–1000 on each axis, whatever the size of the picture."
         let now = Date.now.formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(weekday: .abbreviated) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):\(second: .twoDigits)", locale: Locale(identifier: "en_US"), timeZone: .current, calendar: .current))
         guard let p = CGEvent(source: nil)?.location, bounds.contains(p) else { return "Now " + now + ", in front: \(app)\(page)." + scale + offers }
         let x = (p.x - bounds.minX) * 1000 / bounds.width, y = (p.y - bounds.minY) * 1000 / bounds.height

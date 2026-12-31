@@ -160,7 +160,7 @@ Every line is > and one of the verbs below, and runs the moment it is written:
 > note text    Numbers, lists and original names you will need once the screen has moved on, and a choice you made and why
 > remember text    Standing rules and habits of the user, kept across restarts. forget removes one. What the user wants on record goes into the list or notes they have open, not here
 > done    Everything is finished
-Aim at the middle of the target. Copy a name as it is on the screen; for an icon, say what it does. After the picture comes a list of what is in the front window with exact positions: use those. 「」 holds words on the screen, spelled exactly; everything else can be used, ✓ means it is on, (off) that it does not respond now.
+Coordinates run from 0 to 1000 across the whole picture on both axes, 0 0 is the top left; aim at the middle of the target. Copy a name as it is on the screen; for an icon, say what it does. After the picture comes a list of what is in the front window with exact positions: use those. 「」 holds words on the screen, spelled exactly; everything else can be used, ✓ means it is on, (off) that it does not respond now.
 
 Write each action once. Three pictures into a new folder:
 > click 210 320 a.png
