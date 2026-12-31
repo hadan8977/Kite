@@ -15,8 +15,8 @@ extension App {
             guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fatalError(name) }
             view.cacheDisplay(in: view.bounds, to: rep)
             // The bar and the words are two windows. The sample shows both where they stand.
-            if view === host, let sheet = words.contentView, session.said != nil, let second = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds) {
-                sheet.cacheDisplay(in: sheet.bounds, to: second)
+            if view === host, let words = sheet?.panel, let glass = words.contentView, let second = glass.bitmapImageRepForCachingDisplay(in: glass.bounds) {
+                glass.cacheDisplay(in: glass.bounds, to: second)
                 let all = self.window.frame.union(words.frame)
                 guard let both = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(all.width * 2), pixelsHigh: Int(all.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                   colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { fatalError(name + " both") }
@@ -39,7 +39,7 @@ extension App {
             await store(name, view: v, window: p)
         }
         centerBar()
-        window.order(.below, relativeTo: 0); words.order(.below, relativeTo: 0)
+        window.order(.below, relativeTo: 0)
         let review = String(localized: "This week’s review focused on three things. The biggest question was whether readers could see the conclusion at a glance. Next came the chart units, then the old links in the appendix.\n\nUpdate the cover before Wednesday. Move the conclusion below the title, keep the photo, and remove the extra date at the top right.\n\nCheck the charts on Thursday morning. Pages 2 and 6 use different units. Use tens of thousands of yuan on both and note that the figures run through the end of May.\n\nThe two old links in the appendix can wait until next week. The originals are still in the shared folder, so the links won’t affect this presentation.\n\nAsk Xiaoman Lin to review the cover and charts once more before Friday. Once the numbers are confirmed, export the final version.")
         for name in ["rest","live","connecting","input","draft","draft-long","listen","interject","look","think","act","confirm","confirm-draft","typing","keypress",
                      "reply","long","followup","speaking","working","service","access","failed","notice",
@@ -112,10 +112,11 @@ extension App {
             }
             window.appearance = NSAppearance(named: ["connecting","input","look","typing","long","access","notice","huge-dark","hold-dark","talk-dark","steer-dark","grace-dark","rest-dark"].contains(name) ? .darkAqua : .aqua)
             s.meter.trail = s.meter.trail.indices.map { s.meter.level * abs(sin(Double($0) * 1.7)) }
-            words.appearance = window.appearance; s.grace.level = name.hasPrefix("grace") ? 0.62 : 0
+            s.grace.level = name.hasPrefix("grace") ? 0.62 : 0
             resize()
             try? await Task.sleep(for: .milliseconds(200))
             resize()
+            sheet?.panel.appearance = window.appearance; sheet?.panel.order(.below, relativeTo: 0)
             await store(name, view: host)
         }
         window.orderOut(nil)

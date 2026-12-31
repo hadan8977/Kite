@@ -327,7 +327,8 @@ private struct IconButton: View {
         var trailing: Bool { from.width > 0 }
     }
     let about: CGPoint?, asks: Bool, seat: Seat?
-    @Published private(set) var gone = false, rising = false
+    @Published private(set) var gone = false
+    @Published private(set) var rising = false
     var subject: Screen.Scrap?, glass = CGRect.zero, grew: () -> Void = {}
     private(set) var panel = Panel("Kite Words")
     private var dimmed = false
@@ -385,7 +386,8 @@ struct Words: View {
     @ObservedObject var sheet: Sheet
     @ObservedObject var grace: Meter
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var tall: CGFloat = 20, broad: CGFloat?
+    @State private var tall: CGFloat = 20
+    @State private var broad: CGFloat?
     @State private var risen = false
     @State private var hidden: Edge.Set = []
     @State private var shown = 0.0

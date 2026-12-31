@@ -166,19 +166,21 @@ public enum Command {
         "> run osascript -e 'set volume output muted true'": ["静音","mute"], "> run osascript -e 'set volume output muted false'": ["取消静音","unmute"]
     ]
     private static let lines = Dictionary(uniqueKeysWithValues: habits.flatMap { line, words in words.map { (clean($0), line) } })
-    public static func aside(_ line: String) -> Bool {
-        ["> key play","> key next","> key previous"].contains(line) || line.hasPrefix("> run osascript -e 'set volume ") && habits[line] != nil
-    }
-    public static func instant(_ text: String, after scroll: String? = nil) -> String? {
+    // Leaves alone whatever else is going on.
+    public static func aside(_ line: String) -> Bool { line.contains("set volume ") || ["> key play","> key next","> key previous"].contains(line) }
+    // "Once more" and "back a bit" are about the command before.
+    public static func instant(_ text: String, after last: String? = nil) -> String? {
         var word = clean(text)
         for polite in ["请","帮我","麻烦","please"] where word.hasPrefix(polite) { word.removeFirst(polite.count) }
         for polite in ["一下","吧","please"] where word.hasSuffix(polite) { word.removeLast(polite.count) }
-        guard let scroll, scroll.hasPrefix("> scroll down ") || scroll.hasPrefix("> scroll up ") else { return lines[word] }
-        let down = scroll.hasPrefix("> scroll down ")
-        switch word {
-        case "再来一点","再来","再滚一点","继续滚","more","abitmore","keepscrolling": return down ? "> scroll down 0.5" : "> scroll up 0.5"
-        case "退回一点","往回一点","回去一点","backabit","gobackabit": return down ? "> scroll up 0.5" : "> scroll down 0.5"
-        default: return lines[word]
+        if let line = lines[word] { return line }
+        guard let last = last?.replacing(#/^(> scroll \w+) .*/#, with: { $0.output.1 + " 0.5" }) else { return nil }
+        if ["再来一点","再来一次","再来","再滚一点","继续滚","more","abitmore","again","keepscrolling"].contains(word) { return last }
+        guard ["退回一点","往回一点","回去一点","backabit","gobackabit"].contains(word) else { return nil }
+        for (a, b) in [(" down ", " up "), ("+ 12", "- 12"), ("cmd+=", "cmd+-"), ("cmd+z", "shift+cmd+z")] {
+            if last.contains(b) { return last.replacingOccurrences(of: b, with: a) }
+            if last.contains(a) { return last.replacingOccurrences(of: a, with: b) }
         }
+        return nil
     }
 }
