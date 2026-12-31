@@ -921,7 +921,7 @@ Only act knows how the work stands: never say that something is done, found or b
         guard drawing == nil, !settings.guideOnly, goals.count < 2 else { return false }
         // A sentence still going on may stop in the middle of a name, and a command may turn out to be the start of something else.
         let whole = asked == nil || sentence.over
-        if whole, let line = Command.instant(words, after: lastScroll) {
+        if whole, let line = Command.instant(words, after: lately) {
             if let scroll = line.wholeMatch(of: #/> scroll (.+)/#) {
                 if try await gaveWay() { return true }
                 guard added.isEmpty, try await Desktop.scroll(String(scroll.1)) else { return true }
