@@ -464,10 +464,14 @@ struct Shot {
         post(spot.pid, event)
     }
     private static var turn = 0
+    private static func names(_ element: AXUIElement) -> [String] {
+        var names: CFArray?
+        return AXUIElementCopyAttributeNames(element, &names) == .success ? names as? [String] ?? [] : []
+    }
+    private static func web(_ names: [String]) -> Bool { names.isEmpty || names.contains { $0.hasPrefix("AXDOM") } }
     // Menus, the Dock and the system's own panels answer to a press, not to a delivered click. So do plain buttons.
     private static func press(_ element: AXUIElement?) -> Bool {
-        var names: CFArray?
-        guard let element, AXUIElementCopyAttributeNames(element, &names) == .success, (names as? [String])?.contains(where: { $0.hasPrefix("AXDOM") }) == false,
+        guard let element, !web(names(element)),
               ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXMenuBarItem", "AXDockItem"].contains(value(element, kAXRoleAttribute) as? String ?? "") else { return false }
         AXUIElementSetMessagingTimeout(element, 0.4)
         // A press that opens a menu or a dialog answers only once that is closed.
@@ -476,8 +480,9 @@ struct Shot {
     // What only the real pointer or the front app can do waits until the user's hands rest. Then everything goes back where it was.
     private(set) static var borrowing = false
     private static let occupied = "The user is busy in another app, write it again"
-    private static func borrow(giveBack: Bool = true, _ body: () async throws -> String?) async throws -> String? {
-        while stirred.map({ $0.duration(to: .now) < .milliseconds(700) }) == true || NSEvent.pressedMouseButtons != 0 { try await Task.sleep(for: .milliseconds(100)) }
+    private static func borrow(giveBack: Bool = true, within limit: Duration = .seconds(3600), _ body: () async throws -> String?) async throws -> String? {
+        let late = ContinuousClock.now + limit
+        while ContinuousClock.now < late && stirred.map({ $0.duration(to: .now) < .milliseconds(700) }) == true || NSEvent.pressedMouseButtons != 0 { try await Task.sleep(for: .milliseconds(100)) }
         let pointer = CGEvent(source: nil)?.location, front = NSWorkspace.shared.frontmostApplication, away = strayed && giveBack
         if away && !gate.shut() { return occupied }
         borrowing = true; passThrough(true)
@@ -560,9 +565,9 @@ struct Shot {
     static func hold() -> Bool { gate.shut(for: .current) }
     static func letGo() { gate.open() }
     // A menu takes every key on the Mac for as long as it is open, whichever app it belongs to.
-    private static func menuOpen(_ pid: pid_t) -> Bool {
+    private static func menuOpen(_ pid: pid_t, _ kind: CGWindowLevelKey = .popUpMenuWindow) -> Bool {
         (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []).contains {
-            $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow))
+            $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(kind))
         }
     }
     private static func releaseOnceClosed(_ pid: pid_t) {
@@ -694,18 +699,33 @@ struct Shot {
     private static func deliver(_ a: Action, _ spot: Spot, _ point: CGPoint, _ shot: Shot) async throws -> String? {
         if a.verb != .scroll && a.verb != .move { tap() }
         if a.verb == .click, press(spot.element) { return nil }
-        // Files and cards are dragged by the system itself, which follows the real pointer.
-        if a.verb == .drag || post == nil || locate == nil {
-            return try await borrow {
-                guard Self.spot(point)?.pid == spot.pid else { return "That place has changed" }
-                try await act(a, point, shot, nil); return nil
+        // Written once more, a drag did nothing the first time: a few apps look where the real pointer is.
+        let again = a.verb == .drag && a == dragged
+        if a.verb == .drag { dragged = again ? nil : a }
+        if post != nil, locate != nil, !again {
+            if spot.pid != app()?.processIdentifier, let other = NSRunningApplication(processIdentifier: spot.pid), other.activationPolicy == .regular {
+                if strayed { target = other } else { raise(other); try await Task.sleep(for: .milliseconds(80)) }
+            }
+            do { try await act(a, point, shot, spot); return nil } catch is Lifted {
+                // What was lifted slides back first. Two at once leave a picture of it on the screen.
+                for _ in 0..<40 where menuOpen(spot.pid, .draggingWindow) { try await Task.sleep(for: .milliseconds(50)) }
             }
         }
-        if spot.pid != app()?.processIdentifier, let other = NSRunningApplication(processIdentifier: spot.pid), other.activationPolicy == .regular {
-            if strayed { target = other } else { raise(other); try await Task.sleep(for: .milliseconds(80)) }
+        return try await borrow(within: .seconds(3)) {
+            guard Self.spot(point)?.pid == spot.pid else { return "That place has changed" }
+            try await act(a, point, shot, nil); return nil
         }
-        try await act(a, point, shot, spot)
-        return nil
+    }
+    // Files, links and some cards are carried by the system itself. It follows only the real pointer, so the drag starts over with that.
+    private struct Lifted: Error {}
+    private static var dragged: Action?
+    // Windows are moved by the system too, but can be told where to be. The buttons stand in the middle of the bar one takes them by.
+    private static func bar(_ spot: Spot, _ point: CGPoint) -> AXUIElement? {
+        guard spot.frame.insetBy(dx: 5, dy: 5).contains(point), let element = spot.element, !web(names(element)), let role = value(element, kAXRoleAttribute) as? String, ["AXWindow", "AXToolbar", "AXStaticText", "AXGroup"].contains(role),
+              let window = role == "AXWindow" ? element : value(element, kAXWindowAttribute).map({ $0 as! AXUIElement }),
+              let close = value(window, kAXCloseButtonAttribute).flatMap({ read($0 as! AXUIElement) })?.frame, close.height > 0,
+              point.y < 2 * close.midY - spot.frame.minY else { return nil }
+        return window
     }
     static func scroll(_ text: String) async throws -> Bool {
         guard AXIsProcessTrusted() else { throw Issue.setup("Accessibility access denied") }
@@ -739,20 +759,43 @@ struct Shot {
             try await wheel(a.text, point, shot.bounds, spot)
         case .drag:
             let end = shot.place(a.at[2], a.at[3])
+            try await fly(point)
+            if let spot, let window = bar(spot, point) {
+                try await fly(end, least: 0.25) {
+                    var corner = CGPoint(x: spot.frame.minX + $0.x - point.x, y: spot.frame.minY + $0.y - point.y)
+                    AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &corner)!)
+                }
+                break
+            }
+            let thing = spot?.element.flatMap { read($0) }
+            func level() -> NSNumber? { ["AXSlider", "AXValueIndicator"].contains(thing?.role) ? spot?.element.flatMap { value($0, kAXValueAttribute) as? NSNumber } : nil }
+            // Sure to need the real pointer: icons and files, and a page of Safari's that is not in front.
+            if let spot, let element = spot.element, let app = NSRunningApplication(processIdentifier: spot.pid)?.bundleIdentifier,
+               ["com.apple.finder", "com.apple.dock"].contains(app) && ["AXImage", "AXTextField", "AXStaticText", "AXDockItem"].contains(thing?.role)
+                || strayed && web(names(element)) && !names(element).contains("ChromeAXNodeId") { throw Lifted() }
+            let board = NSPasteboard(name: .drag), count = board.changeCount
+            var at = point
+            func carry(_ p: CGPoint) throws {
+                // With a button down it is the user who drags something.
+                if spot != nil, board.changeCount != count, NSEvent.pressedMouseButtons == 0 { throw Lifted() }
+                at = p; try mouse(.leftMouseDragged, p, spot, 1)
+            }
             try mouse(.leftMouseDown, point, spot, 1)
-            defer { if Task.isCancelled { try? mouse(.leftMouseUp, CGEvent(source: nil)?.location ?? point, spot, 1) } }
+            defer { try? mouse(.leftMouseUp, at, spot, 1) }
             // Lists tell a drag from a click by the pause, and a folder needs a moment to open its arms.
             try await Task.sleep(for: .milliseconds(120))
-            showHand(end)
-            for i in 1...12 {
-                let t = CGFloat(i) / 12
-                try mouse(.leftMouseDragged, CGPoint(x: point.x + (end.x - point.x) * t, y: point.y + (end.y - point.y) * t), spot)
-                try await Task.sleep(for: .milliseconds(10))
+            let before = level(), far = hypot(end.x - point.x, end.y - point.y)
+            if spot != nil, far > 6 {
+                // The system drops what it carries as soon as it finds the real button up, so a first small step shows it while that does no harm.
+                try carry(CGPoint(x: point.x + (end.x - point.x) * 6 / far, y: point.y + (end.y - point.y) * 6 / far))
+                try await Task.sleep(for: .milliseconds(150))
             }
+            try await fly(end, least: 0.25, each: carry)
             try await Task.sleep(for: .milliseconds(180))
-            try mouse(.leftMouseDragged, end, spot)
+            try carry(end)
             try await Task.sleep(for: .milliseconds(60))
-            try mouse(.leftMouseUp, end, spot, 1)
+            // Some sliders follow only the real button.
+            if let before, before == level() { throw Lifted() }
         default:
             for index in 1...(a.verb == .triple ? 3 : a.verb == .double ? 2 : 1) {
                 let flags: CGEventFlags = a.verb == .pick ? .maskCommand : []
