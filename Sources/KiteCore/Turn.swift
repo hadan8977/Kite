@@ -88,10 +88,6 @@ public enum Command {
         let commands = stops.map(clean)
         return commands.contains(clauses.last ?? "") || commands.contains(clean(text))
     }
-    // "Record the screen until I say stop": the word belongs to the task, and Esc Esc still ends everything.
-    public static func awaits(_ goals: [String]) -> Bool {
-        goals.contains { $0.lowercased().contains(#/(说|喊|叫)\W{0,2}(停|stop)|\b(say|says|call|calls|shout|shouts|hear)\b.{0,20}\bstop\b/#) }
-    }
     public static func allows(_ text: String, _ deed: String = "") -> Bool {
         let word = clean(text)
         if ["允许","确认","同意","允许一次","可以","可以的","好","好的","行","行吧","是","是的","没问题",
@@ -140,6 +136,7 @@ public enum Command {
         }
         return name.isEmpty || name.count > 24 ? nil : name
     }
+    private static func volume(_ way: String) -> String { "> run osascript -e 'set volume output volume ((output volume of (get volume settings)) \(way) 12)'" }
     // Commands everybody says the same way and that mean the same in every app. The line they stand for.
     private static let habits: [String: [String]] = [
         "> scroll down 0.8": ["往下滚","向下滚","往下滚动","向下滚动","往下翻","往下滑","向下滑","下滑","往下拉","再往下","下一屏","scroll down","page down"],
@@ -163,28 +160,24 @@ public enum Command {
         "> key cmd+a": ["全选","select all"], "> key cmd+c": ["复制","copy","copy that"], "> key cmd+v": ["粘贴","paste"], "> key cmd+s": ["保存","save","save it"],
         "> key cmd+m": ["最小化","最小化窗口","minimize"], "> key ctrl+cmd+f": ["全屏","进入全屏","退出全屏","full screen","enter full screen","exit full screen"],
         "> key cmd+=": ["放大","放大页面","zoom in"], "> key cmd+-": ["缩小","缩小页面","zoom out"],
-        "> run osascript -e 'set volume output volume ((output volume of (get volume settings)) + 12)'": ["大声点","声音大点","声音大一点","音量大一点","调大音量","音量调大","louder","volume up","turn it up"],
-        "> run osascript -e 'set volume output volume ((output volume of (get volume settings)) - 12)'": ["小声点","声音小点","声音小一点","音量小一点","调小音量","音量调小","quieter","volume down","turn it down"],
+        volume("+"): ["大声点","声音大点","声音大一点","音量大一点","调大音量","音量调大","louder","volume up","turn it up"],
+        volume("-"): ["小声点","声音小点","声音小一点","音量小一点","调小音量","音量调小","quieter","volume down","turn it down"],
         "> run osascript -e 'set volume output muted true'": ["静音","mute"], "> run osascript -e 'set volume output muted false'": ["取消静音","unmute"]
     ]
     private static let lines = Dictionary(uniqueKeysWithValues: habits.flatMap { line, words in words.map { (clean($0), line) } })
     // Leaves alone whatever else is going on.
     public static func aside(_ line: String) -> Bool { line.contains("set volume ") || ["> key play","> key next","> key previous"].contains(line) }
-    // "Once more" and "back a bit" are about the command before.
+    // What has an opposite can go on and go back. Everything else is done once.
+    private static let ways = Dictionary(uniqueKeysWithValues: [
+        ("> scroll down 0.5", "> scroll up 0.5"), ("> key cmd+=", "> key cmd+-"), ("> key cmd+z", "> key shift+cmd+z"), ("> key cmd+[", "> key cmd+]"),
+        ("> key ctrl+tab", "> key ctrl+shift+tab"), ("> key next", "> key previous"), (volume("+"), volume("-"))].flatMap { [$0, ($0.1, $0.0)] })
     public static func instant(_ text: String, after last: String? = nil) -> String? {
         var word = clean(text)
         for polite in ["请","帮我","麻烦","please"] where word.hasPrefix(polite) { word.removeFirst(polite.count) }
         for polite in ["一下","吧","please"] where word.hasSuffix(polite) { word.removeLast(polite.count) }
         if let line = lines[word] { return line }
-        guard let last = last?.replacing(#/^(> scroll \w+) .*/#, with: { $0.output.1 + " 0.5" }) else { return nil }
-        if ["再滚一点","继续滚","keepscrolling"].contains(word) { return last.contains("> scroll") ? last : nil }
-        // Closing or opening one thing is no reason to go on with the next.
-        if ["再来一点","再来一次","再来","more","abitmore","again"].contains(word) { return last.contains(#/cmd\+[wtrs]$/#) ? nil : last }
-        guard ["退回一点","往回一点","回去一点","backabit","gobackabit"].contains(word) else { return nil }
-        for (a, b) in [(" down ", " up "), ("+ 12", "- 12"), ("cmd+=", "cmd+-"), ("cmd+z", "shift+cmd+z")] {
-            if last.contains(b) { return last.replacingOccurrences(of: b, with: a) }
-            if last.contains(a) { return last.replacingOccurrences(of: a, with: b) }
-        }
-        return nil
+        guard let last = last?.replacing(#/^(> scroll \w+) .*/#, with: { $0.output.1 + " 0.5" }), let back = ways[last] else { return nil }
+        if ["再来一点","再来一次","再来","再滚一点","继续滚","more","abitmore","again","keepscrolling"].contains(word) { return last }
+        return ["退回一点","往回一点","回去一点","backabit","gobackabit"].contains(word) ? back : nil
     }
 }

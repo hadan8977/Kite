@@ -236,7 +236,8 @@ What goes into a file, a form or a message is in the language of that document a
     }
     // How long it takes to read, in seconds. Chinese goes at about seven characters a second, letters at more than twenty.
     private static func reading(_ text: String) -> Double { text.reduce(0) { $0 + ($1.unicodeScalars.first!.value > 0x2E7F ? 0.15 : 0.045) } }
-    // Whether what is on show has had its time. A remark leaves as the work goes on, an answer once the user does, and either when its subject is gone.
+    func shown() { told = .now; passed = false }
+    // Whether what is on show has had its time. A remark leaves as the work goes on, an answer or a mark once the user does, and any of them when its subject is gone.
     func over(_ acted: ContinuousClock.Instant, gone: Bool) -> Bool {
         guard reader == nil, !asking, phase != .hearing else { return false }
         let read = Self.reading(caption), late = told + .seconds(max(8, 1.5 + 2 * read))
@@ -609,7 +610,9 @@ What goes into a file, a form or a message is in the language of that document a
         guard id == spoken else { return }
         // A cough after "stop" is still a stop.
         let words = heard.last { !$0.isEmpty } ?? ""
-        if Command.stop(words) || approval != nil && Command.allows(words, pending) { accept(words) }
+        if await halts(words) { if !Task.isCancelled { endInk(); stop() } }
+        else if Command.stop(words) { accept(words, aloud: true, cue: true) }
+        else if approval != nil && Command.allows(words, pending) { accept(words) }
         // Half of what was said may be the wrong half.
         else if let missed {
             if work != nil && !unsure || reader != nil { linger(); resume(); flash("I didn’t catch that") }
@@ -632,7 +635,7 @@ What goes into a file, a form or a message is in the language of that document a
                 let end = ContinuousClock.now + .seconds(whom == "half" ? 3 : 0)
                 while id == spoken, !Task.isCancelled, .now < end { try? await Task.sleep(for: .milliseconds(50)) }
                 guard id == spoken, !Task.isCancelled else { return }
-                if whom == "stop", work != nil, !unsure, !Command.awaits(goals) { endInk(); stop(); return }
+                if whom == "stop", work != nil, !unsure { endInk(); stop(); return }
                 if whom == "people" {
                     // Someone may have cut in on a sentence that was for Kite.
                     heard.removeLast(); words = all()
@@ -644,6 +647,13 @@ What goes into a file, a form or a message is in the language of that document a
             accept(words, aloud: true)
             if words.isEmpty, long, !busy { flash("I didn’t catch that") }
         }
+    }
+    // A stop holds the hands at once. Whether the work is to end, or was only waiting for this word, depends on what the work is. Without an answer it ends.
+    private func halts(_ words: String) async -> Bool {
+        guard Command.stop(words) else { return false }
+        guard work != nil, !unsure, approval == nil, !goals.isEmpty else { return true }
+        Desktop.touched = .now
+        return await whom(words).value != "kite"
     }
     // Passes the sentence on as it grows. Hands with nothing to do start on it.
     private func grow(_ words: String, over: Bool = false) {
@@ -720,7 +730,7 @@ what's this? → kite
 (Kite: 现在九点。) 那能不能 → half
 """
     // Only while there is something to stop.
-    private static let ends = "wants the work itself to end or pause now, in whatever words", goes = "A change to it, or leaving out a part of it, is kite"
+    private static let ends = "wants the work itself to end or pause now, in whatever words", goes = "A change to it, leaving out a part of it, or a word the task itself is waiting for is kite"
     private static let halts = """
 先别弄了 → stop
 够了，不用再找了 → stop
@@ -742,7 +752,7 @@ that's enough, leave it → stop
     }
     private func whose(_ words: String) async -> String {
         let said = (approval == nil ? caption : pending).replacing("\n", with: " ").suffix(200), halting = work != nil && !unsure
-        let line = (said.isEmpty ? "" : "(Kite: \(said)) ") + words
+        let line = (halting ? "(At work on: \(goals.joined(separator: " ").replacing("\n", with: " ").suffix(400))) " : "") + (said.isEmpty ? "" : "(Kite: \(said)) ") + words
         let answer = Task { [brain = settings.brain, judge = settings.judge, bill] in
             if let judge {
                 let whom = Gateway.Question(id: "whom", ask: Self.about + "\n\nExamples:\n" + Self.cases, options: Self.sides)
@@ -778,9 +788,9 @@ that's enough, leave it → stop
         if held { sound.cut(); ear?.cancel() }
         accept(words)
     }
-    private func accept(_ words: String, aloud: Bool = false) {
+    private func accept(_ words: String, aloud: Bool = false, cue: Bool = false) {
         if ["","噪音","噪声","noise","silence"].contains(Command.clean(words)) { resume(); return }
-        if Command.stop(words), work == nil || !Command.awaits(goals) { endInk(); stop(); return }
+        if Command.stop(words), !cue { endInk(); stop(); return }
         if approval != nil && Command.allows(words, pending) { nod(); return }
         // A nod needs no answer unless Kite has asked something, and neither does an "um" before the sentence.
         if Command.nods(words), work != nil && !goals.isEmpty || !(caption.isEmpty ? memory.said : caption).contains(#/[?？]/#) { resume(); return }
@@ -865,7 +875,7 @@ Only act knows how the work stands: never say that something is done, found or b
             if words.isEmpty { linger(); if work != nil { resume() } else if phase == .hearing { phase = .idle }; break }
             if approval != nil && !Command.allows(words, pending) { socket.drop(); reset(); phase = .hearing }
             if !taken { memory.add(.user, "User: " + words) }
-            if Command.stop(words), !Command.awaits(goals) { stop(); return }
+            if Command.stop(words) { stop(); return }
             // The hands may have been given the sentence before its last word was written down.
             if taken, !goals.isEmpty { goals[goals.count - 1] = words }
             uttered = words

@@ -69,14 +69,13 @@ import KiteCore
         // Return may send, and "按下" is how many sentences begin.
         for words in ["回车","enter","按下","按左"] { check(Command.instant(words) == nil) }
         check(Command.instant("按空格") == "> key space" && Command.instant("向上键") == "> key up" && Command.instant("press right") == "> key right")
-        // One tab closed is no reason to close the next.
+        // What has no opposite is done once.
         let closed = Command.instant("close tab"), redone = Command.instant("redo")
         for words in ["more","再来一次","keep scrolling"] { check(Command.instant(words, after: closed) == nil) }
         check(Command.instant("again", after: redone) == redone && Command.instant("back a bit", after: redone) == Command.instant("undo"))
         check(Command.instant("继续播放") == "> key play" && Command.instant("pause the music") == "> key play")
         check(Command.instant("切歌") == "> key next" && Command.instant("previous track") == "> key previous")
         for words in ["暂停","pause"] { check(Command.stop(words) && Command.instant(words) == nil) }
-        check(Command.awaits(["录屏，我说停就停"]) && Command.awaits(["Press the red key when I say \"stop\"."]) && !Command.awaits(["把停车费加进表里"]) && !Command.awaits(["stop the music"]))
         for words in ["volume up","静音","play pause","下一首","previous song"] { check(Command.aside(Command.instant(words) ?? "")) }
         check(!Command.aside("> key return") && !Command.aside("> scroll down 0.8") && !Command.aside("> run ls"))
         check(Command.stop("等一下！") && Command.stop("打开访达，等一下。") && !Command.stop("不要停止播放"))
