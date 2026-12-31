@@ -632,7 +632,7 @@ What goes into a file, a form or a message is in the language of that document a
                 let end = ContinuousClock.now + .seconds(whom == "half" ? 3 : 0)
                 while id == spoken, !Task.isCancelled, .now < end { try? await Task.sleep(for: .milliseconds(50)) }
                 guard id == spoken, !Task.isCancelled else { return }
-                if whom == "stop", work != nil, !unsure { endInk(); stop(); return }
+                if whom == "stop", work != nil, !unsure, !Command.awaits(goals) { endInk(); stop(); return }
                 if whom == "people" {
                     // Someone may have cut in on a sentence that was for Kite.
                     heard.removeLast(); words = all()
@@ -780,7 +780,7 @@ that's enough, leave it → stop
     }
     private func accept(_ words: String, aloud: Bool = false) {
         if ["","噪音","噪声","noise","silence"].contains(Command.clean(words)) { resume(); return }
-        if Command.stop(words) { endInk(); stop(); return }
+        if Command.stop(words), work == nil || !Command.awaits(goals) { endInk(); stop(); return }
         if approval != nil && Command.allows(words, pending) { nod(); return }
         // A nod needs no answer unless Kite has asked something, and neither does an "um" before the sentence.
         if Command.nods(words), work != nil && !goals.isEmpty || !(caption.isEmpty ? memory.said : caption).contains(#/[?？]/#) { resume(); return }
@@ -865,7 +865,7 @@ Only act knows how the work stands: never say that something is done, found or b
             if words.isEmpty { linger(); if work != nil { resume() } else if phase == .hearing { phase = .idle }; break }
             if approval != nil && !Command.allows(words, pending) { socket.drop(); reset(); phase = .hearing }
             if !taken { memory.add(.user, "User: " + words) }
-            if Command.stop(words) { stop(); return }
+            if Command.stop(words), !Command.awaits(goals) { stop(); return }
             // The hands may have been given the sentence before its last word was written down.
             if taken, !goals.isEmpty { goals[goals.count - 1] = words }
             uttered = words

@@ -76,6 +76,7 @@ import KiteCore
         check(Command.instant("继续播放") == "> key play" && Command.instant("pause the music") == "> key play")
         check(Command.instant("切歌") == "> key next" && Command.instant("previous track") == "> key previous")
         for words in ["暂停","pause"] { check(Command.stop(words) && Command.instant(words) == nil) }
+        check(Command.awaits(["录屏，我说停就停"]) && Command.awaits(["Press the red key when I say \"stop\"."]) && !Command.awaits(["把停车费加进表里"]) && !Command.awaits(["stop the music"]))
         for words in ["volume up","静音","play pause","下一首","previous song"] { check(Command.aside(Command.instant(words) ?? "")) }
         check(!Command.aside("> key return") && !Command.aside("> scroll down 0.8") && !Command.aside("> run ls"))
         check(Command.stop("等一下！") && Command.stop("打开访达，等一下。") && !Command.stop("不要停止播放"))

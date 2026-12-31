@@ -88,6 +88,10 @@ public enum Command {
         let commands = stops.map(clean)
         return commands.contains(clauses.last ?? "") || commands.contains(clean(text))
     }
+    // "Record the screen until I say stop": the word belongs to the task, and Esc Esc still ends everything.
+    public static func awaits(_ goals: [String]) -> Bool {
+        goals.contains { $0.lowercased().contains(#/(说|喊|叫)\W{0,2}(停|stop)|\b(say|says|call|calls|shout|shouts|hear)\b.{0,20}\bstop\b/#) }
+    }
     public static func allows(_ text: String, _ deed: String = "") -> Bool {
         let word = clean(text)
         if ["允许","确认","同意","允许一次","可以","可以的","好","好的","行","行吧","是","是的","没问题",
