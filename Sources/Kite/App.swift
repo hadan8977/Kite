@@ -231,17 +231,20 @@ final class Host<V: View>: NSHostingView<V> {
         sheet.dim(sheet.glass.contains(NSEvent.mouseLocation))
     }
     // What is on show leaves by itself: once there was time to read it, and the work or the user has gone on or its subject is no longer there.
-    private var acted = ContinuousClock.now, tidying: Task<Void, Never>?
+    private var acted = ContinuousClock.now, marks = ContinuousClock.now, tidying: Task<Void, Never>?
     private func tidy() {
         guard tidying == nil, !previewing else { return }
         tidying = Task {
             defer { tidying = nil }
             while sheet != nil || marker != nil {
                 try? await Task.sleep(for: .milliseconds(300))
-                if marker != nil, about.contains(where: session.screen.lost) { clear() }
+                if marker != nil, about.contains(where: session.screen.lost) || sheet == nil && !session.busy && acted > marks + .seconds(8) { clear() }
                 if let sheet {
                     if sheet.subject?.cells.isEmpty != false, let p = sheet.about { sheet.subject = session.screen.scrap(CGRect(x: p.x - 60, y: p.y - 40, width: 120, height: 80)) }
-                    if session.over(acted, gone: sheet.subject.map(session.screen.lost) ?? false) { session.withdraw() }
+                    if session.over(acted, gone: sheet.subject.map(session.screen.lost) ?? false) {
+                        session.withdraw()
+                        if !session.busy { clear() }
+                    }
                 }
             }
         }
@@ -657,6 +660,7 @@ final class Host<V: View>: NSHostingView<V> {
         guard let screen = NSScreen.screens.first(where: { $0.cgDirectDisplayID == display }) else { return }
         let area = screen.frame
         if session.screen.marked != display { clear() }
+        marks = .now
         if mark.style == .point { guides.removeAll { $0.style == .point } }
         guides.append(mark)
         if guides.count > 6 { guides.removeFirst() }

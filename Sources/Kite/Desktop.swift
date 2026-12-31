@@ -673,9 +673,12 @@ struct Shot {
         used.append(point); turn += 1
         let before = spot(point)
         try await landed
+        try Task.checkCancellation()
         last = a.verb == .scroll ? nil : point
         guard touched == nil else { return moved }
         guard let spot = spot(point), spot.window == before?.window else { return "That place has changed" }
+        // What came under the pointer on the way was not what was agreed to.
+        if let now = spot.element, let then = before?.element, !CFEqual(now, then), read(now)?.labels.contains(where: Action.weighty) == true { return "That place has changed" }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if strayed, spot.pid == front { return "The user is working in that window" }
         let menu = menuOpen(spot.pid), opens = !menu && spot.element.flatMap { read($0) }?.role == "AXPopUpButton", shared = strayed && ![.scroll, .drag].contains(a.verb)
@@ -719,7 +722,7 @@ struct Shot {
         let screens = min(50, max(0.1, Double(parts.dropFirst().first ?? "") ?? 1))
         let distance = horizontal ? bounds.width : bounds.height
         let step = Int32(distance * 0.85 / 12) * (direction == "up" || direction == "left" ? 1 : -1)
-        for _ in 0..<Int((screens * 12).rounded()) {
+        for _ in 0..<Int((screens * 12).rounded()) where touched == nil {
             let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                 wheel1: horizontal ? 0 : step, wheel2: horizontal ? step : 0, wheel3: 0)
             wheel?.location = point

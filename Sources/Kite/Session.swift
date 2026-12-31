@@ -255,8 +255,8 @@ What goes into a file, a form or a message is in the language of that document a
         record(String(localized: outcome)); seal(); saveAnswer(); turn += 1
         work?.cancel(); work = nil; added = []; owed = false
         if talk == nil { ear?.cancel(); ear = nil }
-        prior = nil; resolve(false); clear(); clearMarker(); screen.pinned = nil
-        hands = false; steps = []; takeBack()
+        prior = nil; resolve(false); hush(); clear(); clearMarker(); screen.pinned = nil
+        hands = false; steps = []; takeBack(); lately = nil
         doing = ""; transcript = ""; phase = .idle
         Desktop.reset()
     }
@@ -521,7 +521,7 @@ What goes into a file, a form or a message is in the language of that document a
         }
     }
     private func disconnect() {
-        micID += 1; live = false; connecting = false; meter.level = 0; meter.trail = meter.trail.map { _ in 0 }
+        hush(); micID += 1; live = false; connecting = false; meter.level = 0; meter.trail = meter.trail.map { _ in 0 }
         ear?.cancel(); ear = nil; talk?.close(); talk = nil
         sound.stopInput()
     }
@@ -566,7 +566,7 @@ What goes into a file, a form or a message is in the language of that document a
         }
     }
     private func resume() {
-        drop()
+        drop(); hush()
         guard let prior else { return }
         self.prior = nil; transcript = submitted; sound.resume(); show(prior)
     }
@@ -579,7 +579,7 @@ What goes into a file, a form or a message is in the language of that document a
         }
         // A sentence can begin while the one before it is still being settled.
         let last = held ? ear : nil
-        if !held { ear?.cancel(); heard = []; missed = nil; guess = nil; prior = phase }
+        if !held { ear?.cancel(); heard = []; missed = nil; hush(); prior = phase }
         spoken += 1; onset = .now; measure("voice-gated")
         phase = .hearing; sound.pause(); layout()
         ear = Task { [spoken] in await withTaskCancellationHandler { await hear(samples, mac, spoken, after: last) } onCancel: { last?.cancel() } }
@@ -603,7 +603,7 @@ What goes into a file, a form or a message is in the language of that document a
                 pause?.cancel(); pause = Task { [words = transcript] in try await Task.sleep(for: .milliseconds(250)); _ = whom(words) }
             })
         } catch { result = .failure(error) }
-        measure("asr-final"); await last?.value
+        measure("asr-final"); pause?.cancel(); await last?.value
         guard !Task.isCancelled else { return }
         switch result { case .success(let words): heard.append(words); case .failure(let error): missed = error }
         guard id == spoken else { return }
@@ -734,6 +734,8 @@ that's enough, leave it → stop
 不对，是周五 → kite
 取消明天的会议 → kite
 """
+    // Nobody waits for the answer any more.
+    private func hush() { pause?.cancel(); guess?.task.cancel(); guess = nil }
     // Asked at every pause, so by the end of the sentence the answer is often there already.
     private func whom(_ words: String) -> Task<String, Never> {
         if let guess, Self.gist(guess.words) == Self.gist(words) { return guess.task }
@@ -751,7 +753,7 @@ that's enough, leave it → stop
         }
         let late = Task { try await Task.sleep(for: .seconds(1.5)); answer.cancel() }
         defer { late.cancel() }
-        return await answer.value
+        return await withTaskCancellationHandler { await answer.value } onCancel: { answer.cancel() }
     }
     func submit() {
         let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -938,7 +940,7 @@ Only act knows how the work stands: never say that something is done, found or b
             if steps.last?.opened == name { return true }
             guard try await Desktop.open(name, exactly: !whole) else { return false }
             let title = Command.nicknames.values.first { Command.clean($0) == name } ?? name
-            doing = String(localized: "Opening \(title)"); hands = true; show(.acting)
+            doing = String(localized: "Opening \(title)"); hands = true; lately = nil; show(.acting)
             memory.add(.user, "User: " + words); memory.add(.kite, "> open " + name)
             steps.append((doing, name)); measure("first-action"); return true
         }

@@ -160,7 +160,7 @@ enum Appearance: String {
         guard old.provider != provider else { return }
         var next = Route(old.channel, provider)
         // A service of one's own starts from what is on show.
-        if provider == .custom && old.wire != .mac { next = old; next.address = old.endpoint; next.provider = .custom }
+        if provider == .custom && old.wire != .mac { next = old; next.address = old.endpoint; next.key = ""; next.provider = .custom }
         parked[old.slot] = old; parked[old.slot]?.key = ""
         routes[i] = parked[next.slot] ?? next
         borrow(i)

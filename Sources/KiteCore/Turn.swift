@@ -146,9 +146,7 @@ public enum Command {
         "> scroll up 0.4": ["往上一点","再往上一点","上来一点","a bit up","scroll up a bit","a little further up"],
         "> key ctrl+tab": ["下一个标签页","切到下一个标签页","next tab"],
         "> key ctrl+shift+tab": ["上一个标签页","切到上一个标签页","previous tab"],
-        "> key return": ["回车","按回车","按一下回车","enter","press enter","press return"],
-        "> key up": ["按上","向上键","press up"], "> key down": ["按下","向下键","press down"],
-        "> key left": ["按左","向左键","press left"], "> key right": ["按右","向右键","press right"],
+        "> key up": ["向上键","press up"], "> key down": ["向下键","press down"], "> key left": ["向左键","press left"], "> key right": ["向右键","press right"],
         "> key space": ["按空格","press space"],
         "> key play": ["播放","暂停播放","继续播放","播放音乐","play","pause the music","play pause"],
         "> key next": ["下一首","切歌","下一曲","next song","next track","skip this song"],
@@ -175,7 +173,9 @@ public enum Command {
         for polite in ["一下","吧","please"] where word.hasSuffix(polite) { word.removeLast(polite.count) }
         if let line = lines[word] { return line }
         guard let last = last?.replacing(#/^(> scroll \w+) .*/#, with: { $0.output.1 + " 0.5" }) else { return nil }
-        if ["再来一点","再来一次","再来","再滚一点","继续滚","more","abitmore","again","keepscrolling"].contains(word) { return last }
+        if ["再滚一点","继续滚","keepscrolling"].contains(word) { return last.contains("> scroll") ? last : nil }
+        // Closing or opening one thing is no reason to go on with the next.
+        if ["再来一点","再来一次","再来","more","abitmore","again"].contains(word) { return last.contains(#/cmd\+[wtrs]$/#) ? nil : last }
         guard ["退回一点","往回一点","回去一点","backabit","gobackabit"].contains(word) else { return nil }
         for (a, b) in [(" down ", " up "), ("+ 12", "- 12"), ("cmd+=", "cmd+-"), ("cmd+z", "shift+cmd+z")] {
             if last.contains(b) { return last.replacingOccurrences(of: b, with: a) }
