@@ -47,7 +47,7 @@ import Sparkle
 
     nonisolated func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock install: @escaping () -> Void) -> Bool {
         nonisolated(unsafe) let install = install
-        MainActor.assumeIsolated { objectWillChange.send(); self.install = install; wait() }
+        MainActor.assumeIsolated { objectWillChange.send(); self.install = install; if automatic { wait() } }
         return true
     }
 }

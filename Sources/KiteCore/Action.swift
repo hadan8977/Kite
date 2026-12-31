@@ -16,6 +16,10 @@ public struct Action: Equatable, Sendable {
     public var at: [Double], text: String
     public init(verb: Verb, at: [Double] = [], text: String = "") { self.verb = verb; self.at = at; self.text = text }
 
+    // A line without its place, which is worth nothing once the screen has moved on. Read again, a wrong one is only taken for right.
+    public static func placeless(_ line: String) -> String {
+        line.replacing(#/^(\s*[>＞]\s*[a-z]+)\s+@?\d[\d.]*[\s,，]+\d[\d.]*(?:[\s,，]+\d[\d.]*[\s,，]+\d[\d.]*)?(?=\s|$)/#) { String($0.output.1) }
+    }
     public static func marked(_ line: String) -> Bool { line.first { !$0.isWhitespace }.map { ">＞".contains($0) } ?? false }
     public static func parse(_ line: String) -> Action? {
         guard marked(line) else { return nil }
@@ -65,10 +69,12 @@ public struct Action: Equatable, Sendable {
         return action
     }
 
+    private static var quoted: Regex<Substring> { #/“[^”]*”|「[^」]*」|"[^"]*"/# }
     // Words on a control that send, spend or destroy. The model is told to ask first; this holds when it forgets.
+    // Known words are the best there is without a decision model: asked to name the deed itself the model was right 3 times in 22, and asked about a name alone 25 in 44.
     // What a yes was for. A yes to sending says nothing about deleting. What stands in quotes is a message or a name, not a deed.
     public static func kinds(_ text: String) -> Set<Int> {
-        let text = text.lowercased().replacing(#/“[^”]*”|「[^」]*」|"[^"]*"|发(现|生|票|展|烧|明|布会)|[开出]发|[交应对]付/#, with: "")
+        let text = text.lowercased().replacing(quoted, with: "").replacing(#/发(现|生|票|展|烧|明|布会)|[开出]发|[交应对]付/#, with: "")
         let groups = [["发", "回车", "press return", "send", "post", "publish"], ["删", "清", "抹", "卸载", "废纸篓", "trash", "delete", "erase", "uninstall"],
                       ["付", "买", "下单", "提交订单", "转账", "pay", "buy", "purchase", "checkout", "place order", "place your order"], ["提交", "submit"], ["允许", "授权", "allow"],
                       ["清倒", "清空", "抹", "永久", "立即删", "empty", "erase", "permanent", "delete immediately"]]
@@ -78,8 +84,8 @@ public struct Action: Equatable, Sendable {
     public static let grave: Set = [2, 4, 5]
     // What the user has asked for in so many words, the latest word last. "先别提交" takes it back, and a draft is not to be sent.
     public static func asked(_ goals: [String]) -> Set<Int> {
-        goals.flatMap { $0.lowercased().split { "，。；！？,;!?\n".contains($0) } }.reduce(into: Set<Int>()) { asked, clause in
-            let part = clause.filter { !"“”「」\"".contains($0) }
+        goals.flatMap { $0.lowercased().replacing(quoted, with: "").split { "，。；！？,;!?\n".contains($0) } }.reduce(into: Set<Int>()) { asked, clause in
+            let part = String(clause)
             var deeds = kinds(part)
             if part.contains(#/(给|跟|和)(?!我)[^我]{1,12}说|(告诉|通知|转给|回复)(?!我)|回(他|她|一|个)|(^\s*|\b(please|and|then|you|to|just|also)\s+)(tell|reply|email|message|text)\b(?! me)/#),
                !part.contains(#/草稿|起草|草拟|\bdraft/#) { deeds.insert(0) }

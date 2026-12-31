@@ -12,10 +12,12 @@ struct Shot {
     }
 
     var scene: String {
+        // Said only in the rules, far from the picture, it was forgotten: things without a name were then placed by their pixels.
+        let scale = "\nPlaces run from 0 to 1000 across the picture and from 0 to 1000 down, 0 0 is the top left."
         let now = Date.now.formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(weekday: .abbreviated) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):\(second: .twoDigits)", locale: Locale(identifier: "en_US"), timeZone: .current, calendar: .current))
-        guard let p = CGEvent(source: nil)?.location, bounds.contains(p) else { return "Now " + now + ", in front: \(app)\(page)." + offers }
+        guard let p = CGEvent(source: nil)?.location, bounds.contains(p) else { return "Now " + now + ", in front: \(app)\(page)." + scale + offers }
         let x = (p.x - bounds.minX) * 1000 / bounds.width, y = (p.y - bounds.minY) * 1000 / bounds.height
-        return "Now " + now + ", in front: \(app)\(page), pointer at \(Int(x)),\(Int(y))." + offers
+        return "Now " + now + ", in front: \(app)\(page), the user’s pointer at \(Int(x)),\(Int(y))." + scale + offers
     }
 
     func matches(_ fresh: CGImage, at point: CGPoint) -> Bool {
@@ -184,9 +186,11 @@ struct Shot {
     private static var folder = ""
     // What the cursor stands in, word for word. A terminal's is an endless log.
     private static func written(_ app: NSRunningApplication?) -> String {
-        let id = app?.bundleIdentifier?.lowercased() ?? ""
-        guard !["term", "warp", "kitty", "ghostty"].contains(where: id.contains), multiline else { return "" }
-        return focused(kAXValueAttribute) ?? ""
+        !terminal(app) && multiline ? focused(kAXValueAttribute) ?? "" : ""
+    }
+    // No app says of itself that it is one.
+    private static func terminal(_ app: NSRunningApplication?) -> Bool {
+        ["term", "warp", "kitty", "ghostty", "alacritty"].contains { app?.bundleIdentifier?.lowercased().contains($0) == true }
     }
 
     static func open(_ name: String, exactly: Bool = false) async throws -> Bool {
@@ -211,6 +215,7 @@ struct Shot {
             return workspace.open(url)
         }
         let clean = Command.clean(name.lowercased().hasSuffix(".app") ? String(name.dropLast(4)) : name)
+        if ["浏览器", "browser"].contains(clean), let url = URL(string: "https://"), let app = workspace.urlForApplication(toOpen: url) { launch(app); return true }
         let target = Command.clean(Command.nicknames[clean] ?? clean)
         guard !target.isEmpty else { return false }
         let roots = ["/Applications", "/System/Applications", "~/Applications"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
@@ -416,12 +421,12 @@ struct Shot {
         }
 
         let names = ["messages","信息","微信","wechat","weixin","qq","telegram","whatsapp","signal","slack","discord",
-                     "lark","飞书","feishu","钉钉","dingtalk","企业微信","wecom","teams","microsoft teams","messenger","imessage","ichat","terminal","终端","iterm","iterm2","warp","ghostty","alacritty","kitty","wezterm"]
+                     "lark","飞书","feishu","钉钉","dingtalk","企业微信","wecom","teams","microsoft teams","messenger","imessage","ichat"], console = terminal(app)
         let id = app.bundleIdentifier?.lowercased() ?? ""
         let name = app.localizedName ?? ""
-        guard let kind = names.firstIndex(where: { name.lowercased() == $0 || id.hasSuffix("." + $0) }) else { return nil }
+        guard console || names.contains(where: { name.lowercased() == $0 || id.hasSuffix("." + $0) }) else { return nil }
         // Return sends from the box a message is written in. In a search field, or on a list, it only picks.
-        if a.verb == .key, kind < names.firstIndex(of: "terminal")! {
+        if a.verb == .key, !console {
             guard ["AXTextField", "AXTextArea"].contains(focused(kAXRoleAttribute) ?? "AXTextArea"), !searching else { return nil }
             let words = (focused(kAXValueAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !words.isEmpty { return String(localized: "Send “\(String(words.prefix(200)))” in \(name)") }
@@ -770,8 +775,7 @@ struct Shot {
             let thing = spot?.element.flatMap { read($0) }
             func level() -> NSNumber? { ["AXSlider", "AXValueIndicator"].contains(thing?.role) ? spot?.element.flatMap { value($0, kAXValueAttribute) as? NSNumber } : nil }
             // Sure to need the real pointer: icons and files, and a page of Safari's that is not in front.
-            if let spot, let element = spot.element, let app = NSRunningApplication(processIdentifier: spot.pid)?.bundleIdentifier,
-               ["com.apple.finder", "com.apple.dock"].contains(app) && ["AXImage", "AXTextField", "AXStaticText", "AXDockItem"].contains(thing?.role)
+            if let spot, let element = spot.element, (value(element, "AXURL") as? NSURL)?.isFileURL == true
                 || strayed && web(names(element)) && !names(element).contains("ChromeAXNodeId") { throw Lifted() }
             let board = NSPasteboard(name: .drag), count = board.changeCount
             var at = point

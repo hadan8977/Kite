@@ -19,18 +19,18 @@ enum Vault {
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let bytes = result as? Data else { return "" }
         return String(decoding: bytes, as: UTF8.self)
     }
-    // Doubao's dictation once had a key of its own.
+    // Doubao's dictation once had a key of its own. It goes when the one that took its place does.
     static func key(_ account: String) -> String { let key = load(account); return key.isEmpty && account == Route(.speak).account ? load("Speech") : key }
     static func save(_ key: String, _ value: String) throws {
         var q = query(key)
         let bytes = [kSecValueData as String: Data(value.utf8)]
         var status = value.isEmpty ? SecItemDelete(q as CFDictionary) : SecItemUpdate(q as CFDictionary, bytes as CFDictionary)
         if status == errSecItemNotFound {
-            if value.isEmpty { return }
-            q.merge(bytes) { _, new in new }
-            status = SecItemAdd(q as CFDictionary, nil)
+            if !value.isEmpty { q.merge(bytes) { _, new in new } }
+            status = value.isEmpty ? errSecSuccess : SecItemAdd(q as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw Issue.hint("Couldn’t save to Keychain (\(Int(status)))") }
+        if key == Route(.speak).account { SecItemDelete(query("Speech") as CFDictionary) }
     }
 }
 

@@ -61,7 +61,7 @@ public struct VoiceGate {
 
 public enum Command {
     // Everyday names that differ from the name on disk.
-    public static let nicknames = ["访达": "Finder", "浏览器": "Safari", "谷歌浏览器": "Google Chrome", "chrome": "Google Chrome",
+    public static let nicknames = ["访达": "Finder", "谷歌浏览器": "Google Chrome", "chrome": "Google Chrome",
         "微信": "WeChat", "飞书": "Lark", "vscode": "Visual Studio Code", "设置": "System Settings", "系统设置": "System Settings",
         "计算器": "Calculator", "备忘录": "Notes", "日历": "Calendar", "邮件": "Mail", "提醒事项": "Reminders", "音乐": "Music",
         "预览": "Preview", "信息": "Messages", "终端": "Terminal", "文本编辑": "TextEdit", "地图": "Maps", "照片": "Photos"]
@@ -103,16 +103,14 @@ public enum Command {
         }
     }
     // A script that moves or deletes the user's own files. That is done where they can see it and take it back.
+    // Told so in its rules, the model still does it. Closing those folders to every script would stop honest work in them.
     public static func rearranges(_ script: String) -> Bool {
         script.contains(#/\b(mv|rm|rmdir)\s+(-\S+\s+)*["']?(~|\$HOME|\$\{HOME\}|\/Users\/[^\/\s]+)\/(Desktop|Documents|Downloads)\b/#)
             || script.contains(#/\bcd\s+["']?(~|\$HOME|\$\{HOME\}|\/Users\/[^\/\s]+)\/(Desktop|Documents|Downloads)\b/#) && script.contains(#/\b(mv|rm|rmdir)\s+(-\S+\s+)*["']?[^\/~$\-\s"']/#)
     }
-    public static func promises(_ text: String) -> Bool {
-        text.contains(#/我(先|来|去|这就|马上|再)|接下来|稍等|\b(I['’]ll|I will|[Ll]et me|[Oo]ne moment)\b/#)
-    }
     public static func resumes(_ text: String) -> Bool {
         let word = clean(text)
-        if word == "继续播放" || word == "继续滚" { return false }
+        if instant(text, after: "> scroll down 0.5") != nil { return false }
         return word.hasPrefix("继续") || word.hasPrefix("接着") ||
             ["go on","keep going","continue","resume","carry on","please resume","please continue","continue please","pick up where you left off"].map(clean).contains(word)
     }

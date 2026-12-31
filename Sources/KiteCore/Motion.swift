@@ -11,7 +11,8 @@ public struct Flight: Sendable {
         let dx = to.x - from.x, dy = to.y - from.y, far = hypot(dx, dy)
         time = far < 2 ? 0 : max(least, min(0.32, 0.26 * pow(far / 1400, 0.4)))
         // A hand swings over the way, never under it.
-        let bend = min(0.07 * far, 36) * (dx < 0 ? -1 : 1)
+        // What it carries goes straight, or a line it draws would be bent.
+        let bend = least > 0 ? 0 : min(0.07 * far, 36) * (dx < 0 ? -1 : 1)
         lift = far < 2 ? .zero : CGVector(dx: dy / far * bend, dy: -dx / far * bend)
     }
     public func at(_ seconds: Double) -> CGPoint {

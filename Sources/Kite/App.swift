@@ -199,7 +199,7 @@ final class Host<V: View>: NSHostingView<V> {
             sheet.glass = CGRect(x: seat.trailing ? seat.corner.x - size.width : seat.corner.x, y: seat.rising ? seat.corner.y : max(seat.floor, seat.corner.y - size.height), width: size.width, height: size.height)
         } else {
             let y = session.flipped ? anchor.y - Self.head + Bar.gap + session.size.height + 8 : anchor.y - Bar.gap - session.size.height - 8 - size.height
-            sheet.glass = CGRect(x: min(max(area.minX + Bar.gap, anchor.x - size.width / 2), area.maxX - Bar.gap - size.width).rounded(), y: y.rounded(), width: size.width, height: size.height)
+            sheet.glass = CGRect(x: min(max(area.minX + Bar.gap, anchor.x - size.width / 2), area.maxX - Bar.gap - size.width).rounded(), y: min(max(area.minY + Bar.gap, y), area.maxY - Bar.gap - size.height).rounded(), width: size.width, height: size.height)
         }
         // Glass turns dark over dark things, a moment after it has appeared. It is told beforehand.
         if !sheet.panel.isVisible, let dark = session.screen.dark(CGRect(x: sheet.glass.minX, y: top - sheet.glass.maxY, width: size.width, height: size.height)) {
@@ -332,7 +332,7 @@ final class Host<V: View>: NSHostingView<V> {
     @objc func cancel() {
         if ink != nil { endInk() }
         else if session.busy || session.connecting { session.stop() }
-        else if !session.caption.isEmpty { session.closeResult() }
+        else if !session.caption.isEmpty || marker != nil { session.closeResult() }
         else if !session.compact { fold() }
     }
     @objc func general() { settings(.general) }
@@ -549,7 +549,7 @@ final class Host<V: View>: NSHostingView<V> {
 
     // Global input is observed only while there is something to take over.
     private var escaped: ContinuousClock.Instant?
-    private var watchingInput: Bool { session.busy || session.connecting || ink != nil || marker != nil || !session.caption.isEmpty }
+    private var watchingInput: Bool { session.busy || session.connecting || ink != nil || marker != nil || sheet != nil }
     private func watch() {
         guard !previewing else { return }
         guard watchingInput != (takeover != nil) else { return }

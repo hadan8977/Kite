@@ -81,7 +81,6 @@ import KiteCore
         check(Command.stop("等一下！") && Command.stop("打开访达，等一下。") && !Command.stop("不要停止播放"))
         check(Command.stop("Please stop!") && Command.stop("Never mind.") && !Command.stop("stop the music"))
         check(Command.allows("Go ahead.") && !Command.allows("Yes, but wait"))
-        check(Command.promises("我先看看文件夹里的报名信息。") && Command.promises("Let me check the folder first.") && !Command.promises("一公里等于两里。"))
         check(Command.nods("OK, thank you!") && !Command.nods("Okay, open Mail"))
         check(Command.resumes("Keep going!") && !Command.resumes("Continue the playlist"))
         check(Command.app("Please open System Settings.") == "systemsettings" && Command.app("Switch to Finder") == "finder")
@@ -107,6 +106,9 @@ import KiteCore
         check(Action.asked(["把表填好，先别提交"]).isEmpty && Action.asked(["发给王总", "等我看过再发"]).isEmpty && Action.asked(["看看有什么新发现"]).isEmpty)
         check(Action.asked(["旧备份删了吧", "签字版留着，别的删"]) == delete && Action.asked(["付款"]).isEmpty && Action.asked(["先别发", "好，发吧"]) == send)
         check(Action.asked(["Email Alice the file"]) == send && Action.asked(["Draft an email to Alice"]).isEmpty && Action.asked(["起草一封回复给他"]).isEmpty)
+        check(Action.asked(["解释一下“删除”这个词"]).isEmpty)
+        check(["> drag 921 646 760 360 sun", "> click (12, 30) 12月29日", "> say @430 610 Done", "> scroll 500 400 down 0.5", "> wait 5 for it", "> key cmd+1"].map(Action.placeless)
+            == ["> drag sun", "> click (12, 30) 12月29日", "> say Done", "> scroll down 0.5", "> wait 5 for it", "> key cmd+1"])
         // A payment in the small print, a permanent deletion and the Trash are never taken as read. A message that mentions money is still a message.
         for text in ["Submit order? You will pay $50.", "清倒废纸篓", "Empty Trash", "立即删除", "Delete Immediately", "提交订单"] { check(!Action.kinds(text).isDisjoint(with: Action.grave)) }
         check(Action.kinds("发送“我付过款了”给王总？") == send && Action.weighty("清倒废纸篓") && Action.weighty("Empty Trash") && Action.weighty("Place Order"))

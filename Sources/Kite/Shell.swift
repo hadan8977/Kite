@@ -39,6 +39,7 @@ import Foundation
         }
         // What it started with & may still be at it.
         if kill(-process.processIdentifier, 0) != 0 { groups.remove(process.processIdentifier) }
+        defer { try? FileManager.default.removeItem(at: output) }
         return (process.terminationStatus, tail(output))
     }
     // How the commands stand that were left running.

@@ -352,7 +352,7 @@ private struct IconButton: View {
         // Told later that it takes the mouse, a window would also take it where it is empty.
         if panel.ignoresMouseEvents == taps {
             let old = panel, view = old.contentView
-            panel = Panel("Kite Words"); panel.ignoresMouseEvents = !taps; panel.becomesKeyOnlyIfNeeded = true
+            panel = Panel("Kite Words"); panel.ignoresMouseEvents = !taps; panel.becomesKeyOnlyIfNeeded = true; dimmed = false
             old.contentView = nil; panel.contentView = view; panel.setFrame(frame, display: true); panel.orderFrontRegardless(); old.orderOut(nil)
         }
         if frame != panel.frame { panel.setFrame(frame, display: true) }
