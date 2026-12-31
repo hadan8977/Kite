@@ -704,7 +704,7 @@ What goes into a file, a form or a message is in the language of that document a
     // Everything within earshot comes in. For whom it was, and whether it is all, is a question of its own: small, and quick to answer.
     private static let about = "You hear whatever is said near a Mac. Kite, the assistant on it, works the computer and answers questions. For whom was the last sentence?"
     private static let sides: KeyValuePairs = [
-        "kite": "a wish, a question, a remark or a hello for the assistant, also when it is about somebody else, and any reply to what Kite said just before. In doubt it is kite",
+        "kite": "a wish, a question, a remark or a hello for the assistant, also when it is about somebody else, and any reply to what Kite said just before. So is everything the work at hand has it listen to, whoever says it. In doubt it is kite",
         "people": "said to another person, in the room or on the phone, or to nobody",
         "half": "broken off, the rest is still to come"]
     private static let cases = """
@@ -730,7 +730,9 @@ what's this? → kite
 (Kite: 现在九点。) 那能不能 → half
 """
     // Only while there is something to stop.
-    private static let ends = "wants the work itself to end or pause now, in whatever words", goes = "A change to it, leaving out a part of it, or a word the task itself is waiting for is kite"
+    private static let ends = "wants the work itself to end or pause now, in whatever words", goes = "A change to it or leaving out a part of it is kite"
+    private static let cue = "An assistant is at work on a task when somebody says a word like stop. Is that word part of the task?"
+    private static let cued: KeyValuePairs = ["yes": "the task itself tells the assistant to listen for this word, or for somebody to say so, and to do something then", "no": "the task does not speak of anybody saying it"]
     private static let halts = """
 先别弄了 → stop
 够了，不用再找了 → stop
@@ -752,21 +754,27 @@ that's enough, leave it → stop
     }
     private func whose(_ words: String) async -> String {
         let said = (approval == nil ? caption : pending).replacing("\n", with: " ").suffix(200), halting = work != nil && !unsure
-        let line = (halting ? "(At work on: \(goals.joined(separator: " ").replacing("\n", with: " ").suffix(400))) " : "") + (said.isEmpty ? "" : "(Kite: \(said)) ") + words
+        let task = goals.joined(separator: " ").replacing("\n", with: " ").suffix(400), cue = halting && Command.stop(words)
+        let line = cue ? "Task: \(task)\nWord: \(words)" : (halting ? "(At work on: \(task)) " : "") + (said.isEmpty ? "" : "(Kite: \(said)) ") + words
         let answer = Task { [brain = settings.brain, judge = settings.judge, bill] in
-            if let judge {
+            if let judge, cue {
+                let waits = Gateway.Question(id: "cue", ask: Self.cue, options: ["true": Self.cued[0].value, "false": Self.cued[1].value])
+                if let odds = try? await Gateway.judge(judge, ["task": String(task), "word": words], [waits], session: bill) { return odds["cue"]?["true"] ?? 0 > 0.7 ? "kite" : "stop" }
+            } else if let judge {
                 let whom = Gateway.Question(id: "whom", ask: Self.about + "\n\nExamples:\n" + Self.cases, options: Self.sides)
                 let stop = Gateway.Question(id: "stop", ask: "Kite is at work right now. Does the last sentence stop it?\n\nExamples (kite means no):\n" + Self.halts, options: ["true": Self.ends, "false": Self.goes])
                 if let odds = try? await Gateway.judge(judge, ["last_sentence": line], halting ? [whom, stop] : [whom], session: bill) {
                     return odds["stop"]?["true"] ?? 0 > 0.7 ? "stop" : odds["whom"]?.max { $0.value < $1.value }?.key ?? ""
                 }
             }
-            let rules = Self.about + " Answer with one word.\n" + Self.sides.map { $0 + ": " + $1 }.joined(separator: "\n") + "\n\n" + Self.cases
+            func ask(_ question: String, _ answers: KeyValuePairs<String, String>) -> String { question + " Answer with one word.\n" + answers.map { $0 + ": " + $1 }.joined(separator: "\n") }
+            let rules = cue ? ask(Self.cue, Self.cued) : ask(Self.about, Self.sides) + "\n\n" + Self.cases
                 + (halting ? "\n\nKite is at work right now. One more answer is possible:\nstop: \(Self.ends). \(Self.goes)\n\n" + Self.halts : "")
             var memory = Memory(), word = ""
             memory.add(.user, line)
             do { for try await part in Gateway.think(brain, rules: rules, memory: memory, deep: false, session: bill) { word += part } } catch {}
-            return word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            word = word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return cue ? word.hasPrefix("yes") ? "kite" : "stop" : word
         }
         let late = Task { try await Task.sleep(for: .seconds(1.5)); answer.cancel() }
         defer { late.cancel() }
