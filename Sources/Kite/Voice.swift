@@ -245,7 +245,7 @@ extension Gateway {
     }
 
     static func read(_ text: String, route: Route, output: @escaping @MainActor (Data) -> Void) async throws {
-        let service = route.wire, broken = Issue.hint("Read aloud was interrupted")
+        let service = route.wire, broken = Issue.hint("Speech interrupted")
         var req: URLRequest
         let body: JSON
         switch service {

@@ -50,7 +50,7 @@ enum Gateway {
         case .speak:
             var heard = false
             try await read("Hi", route: route) { if $0.count >= 2 { heard = true } }
-            guard heard else { throw Issue.hint("Read aloud was interrupted") }
+            guard heard else { throw Issue.hint("Speech interrupted") }
         case .talk:
             try await Talk(route).check()
         case .judge:

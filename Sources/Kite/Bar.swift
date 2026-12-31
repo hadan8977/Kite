@@ -230,7 +230,7 @@ struct Bar: View {
         case .pen: IconButton(symbol: "pencil", name: "Annotate Screen") { app?.annotate() }
         case .mic:
             let name: LocalizedStringKey = s.live ? "Turn Off Microphone" : s.connecting ? "Cancel" : "Turn On Microphone"
-            Button { s.toggleMic() } label: { Mic(meter: s.meter, live: s.live, bars: s.compact && !s.working ? s.meter.trail.count : 3) }
+            Button { s.toggleMic() } label: { Mic(meter: s.meter, live: s.live, bars: s.compact && !s.working && !s.asking && s.notice.isEmpty ? s.meter.trail.count : 3) }
                 .buttonStyle(TapStyle()).accessibilityLabel(name).help(name)
                 .symbolEffect(.pulse, isActive: s.connecting)
         }
