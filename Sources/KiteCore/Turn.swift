@@ -112,6 +112,7 @@ public enum Command {
     }
     public static func resumes(_ text: String) -> Bool {
         let word = clean(text)
+        if word == "继续播放" || word == "继续滚" { return false }
         return word.hasPrefix("继续") || word.hasPrefix("接着") ||
             ["go on","keep going","continue","resume","carry on","please resume","please continue","continue please","pick up where you left off"].map(clean).contains(word)
     }
@@ -141,6 +142,17 @@ public enum Command {
         "> scroll up 0.8": ["往上滚","向上滚","往上滚动","向上滚动","往上翻","往上滑","向上滑","上滑","往上拉","再往上","上一屏","scroll up","page up"],
         "> scroll down 50": ["滚到底","滚到底部","滚到最下面","拉到底","拉到最下面","翻到底","翻到最下面","到最下面","scroll to the bottom","go to the bottom"],
         "> scroll up 50": ["滚到顶","滚到顶部","滚到最上面","拉到顶","拉到最上面","翻到最上面","回到顶部","到最上面","scroll to the top","go to the top","back to top"],
+        "> scroll down 0.4": ["往下一点","再往下一点","下来一点","a bit down","scroll down a bit","a little further down"],
+        "> scroll up 0.4": ["往上一点","再往上一点","上来一点","a bit up","scroll up a bit","a little further up"],
+        "> key ctrl+tab": ["下一个标签页","切到下一个标签页","next tab"],
+        "> key ctrl+shift+tab": ["上一个标签页","切到上一个标签页","previous tab"],
+        "> key return": ["回车","按回车","按一下回车","enter","press enter","press return"],
+        "> key up": ["按上","向上键","press up"], "> key down": ["按下","向下键","press down"],
+        "> key left": ["按左","向左键","press left"], "> key right": ["按右","向右键","press right"],
+        "> key space": ["按空格","press space"],
+        "> key play": ["播放","暂停播放","继续播放","播放音乐","play","pause the music","play pause"],
+        "> key next": ["下一首","切歌","下一曲","next song","next track","skip this song"],
+        "> key previous": ["上一首","previous song","previous track"],
         "> key cmd+[": ["返回","后退","返回上一页","回到上一页","go back"], "> key cmd+]": ["前进","go forward"],
         "> key cmd+r": ["刷新","刷新页面","刷新网页","refresh","refresh the page","reload"],
         "> key cmd+t": ["新标签页","新建标签页","打开新标签页","开个新标签页","new tab","open a new tab"],
@@ -154,10 +166,19 @@ public enum Command {
         "> run osascript -e 'set volume output muted true'": ["静音","mute"], "> run osascript -e 'set volume output muted false'": ["取消静音","unmute"]
     ]
     private static let lines = Dictionary(uniqueKeysWithValues: habits.flatMap { line, words in words.map { (clean($0), line) } })
-    public static func instant(_ text: String) -> String? {
+    public static func aside(_ line: String) -> Bool {
+        ["> key play","> key next","> key previous"].contains(line) || line.hasPrefix("> run osascript -e 'set volume ") && habits[line] != nil
+    }
+    public static func instant(_ text: String, after scroll: String? = nil) -> String? {
         var word = clean(text)
         for polite in ["请","帮我","麻烦","please"] where word.hasPrefix(polite) { word.removeFirst(polite.count) }
         for polite in ["一下","吧","please"] where word.hasSuffix(polite) { word.removeLast(polite.count) }
-        return lines[word]
+        guard let scroll, scroll.hasPrefix("> scroll down ") || scroll.hasPrefix("> scroll up ") else { return lines[word] }
+        let down = scroll.hasPrefix("> scroll down ")
+        switch word {
+        case "再来一点","再来","再滚一点","继续滚","more","abitmore","keepscrolling": return down ? "> scroll down 0.5" : "> scroll up 0.5"
+        case "退回一点","往回一点","回去一点","backabit","gobackabit": return down ? "> scroll up 0.5" : "> scroll down 0.5"
+        default: return lines[word]
+        }
     }
 }

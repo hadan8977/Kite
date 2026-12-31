@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import CoreAudio
 import KiteCore
 import os
@@ -108,12 +109,28 @@ private final class Frames {
     // How loud Kite itself is at this moment.
     var spoke: (Double) -> Void = { _ in }
     private var route = 0
+    private var uid = "", device: AudioDeviceID = 0
     private var clip: AVAudioPlayer?
     private var paused = false
     private var scheduled = 0
     private var generation = 0
 
     init() {
+        _ = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.frames != nil, self.uid != (UserDefaults.standard.string(forKey: "input") ?? "") else { return }
+                self.inputLost()
+            }
+        }
+        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { [weak self] _, _ in
+                Task { @MainActor in
+                    guard let self, self.frames != nil, Self.input(self.uid)?.id != self.device else { return }
+                    self.inputLost()
+                }
+            }
+        }
         _ = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.engine.isRunning else { return }
@@ -135,11 +152,35 @@ private final class Frames {
         AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: false)!
     }
 
-    func mic(format: AVAudioFormat, continuous: Bool, _ deliver: @escaping @MainActor (Gateway.Samples?, Double) -> Void) throws {
+    static func inputs() -> [(id: String, name: String)] {
+        let devices = (try? AudioHardwareSystem.shared.devices) ?? []
+        return devices.compactMap { device in
+            guard let buffers = try? device.inputStreamConfiguration, buffers.contains(where: { $0.mNumberChannels > 0 }),
+                  let uid = try? device.uid, let name = try? device.name else { return nil }
+            if (try? device.transportType) == kAudioDeviceTransportTypeAggregate,
+               let composition = try? AudioHardwareAggregateDevice(id: device.id).composition,
+               composition[kAudioAggregateDeviceIsPrivateKey] as? Int == 1 { return nil }
+            return (uid, name)
+        }
+    }
+    private static func input(_ uid: String) -> AudioHardwareDevice? {
+        let system = AudioHardwareSystem.shared
+        if !uid.isEmpty, let device = try? system.device(forUID: uid), (try? device.isAlive) == true { return device }
+        return try? system.defaultInputDevice
+    }
+    func mic(_ uid: String, format: AVAudioFormat, continuous: Bool, _ deliver: @escaping @MainActor (Gateway.Samples?, Double) -> Void) throws {
         shutdown()
+        guard let selected = Self.input(uid) else { throw Issue.hint("No microphone found") }
+        self.uid = uid
+        device = selected.id
         let node = engine.inputNode
-        // A microphone that exists only in software cannot hear this Mac's speakers, and the echo canceller takes the voice in it for noise.
-        try node.setVoiceProcessingEnabled(AVCaptureDevice.default(for: .audio)?.transportType != Int32(bitPattern: kAudioDeviceTransportTypeVirtual))
+        let process = ![kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeAggregate].contains(try selected.transportType)
+        // Voice processing replaces the unit and moves the device selector for input to bus 1.
+        try node.setVoiceProcessingEnabled(process)
+        var id = device
+        guard let unit = node.audioUnit,
+              AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, process ? 1 : 0,
+                                   &id, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr else { throw Issue.hint("No microphone found") }
         let input = node.outputFormat(forBus: 0)
         let token = route
         let frames = try Frames(input, to: format, lost: { [weak self] in

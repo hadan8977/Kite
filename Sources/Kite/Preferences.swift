@@ -52,6 +52,7 @@ enum Appearance: String {
     }
     @Published var routes = Channel.allCases.map { Route($0, $0 == .listen ? .mac : .volc) }
     @AppStorage("conversation") var conversation = false
+    @AppStorage("input") var input = ""
     @AppStorage("guideOnly") var guideOnly = false
     @AppStorage("trusting") var trusting = false
     var actions: Int {

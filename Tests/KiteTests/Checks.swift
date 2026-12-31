@@ -58,6 +58,21 @@ import KiteCore
 
         check(Command.app("打开 Finder。") == "finder" && Command.app("别打开访达") == nil)
         check(Command.instant("请往下滚一下。") == "> scroll down 0.8" && Command.instant("Undo that!") == "> key cmd+z" && Command.instant("保存到桌面") == nil)
+        let down = Command.instant("再往下一点。"), up = Command.instant("A little further up!")
+        check(down == "> scroll down 0.4" && up == "> scroll up 0.4")
+        check(Command.instant("more") == nil && Command.instant("往回一点") == nil)
+        let again = Command.instant("再来一点", after: down), back = Command.instant("Go back a bit.", after: again)
+        check(again == "> scroll down 0.5" && back == "> scroll up 0.5")
+        check(Command.instant("keep scrolling", after: back) == back && Command.instant("退回一点", after: up) == again)
+        for words in ["再来一点咖啡","play the video about cats","下一个标签页是什么","enter my name"] { check(Command.instant(words, after: down) == nil) }
+        check(Command.instant("切到下一个标签页") == "> key ctrl+tab" && Command.instant("Previous tab.") == "> key ctrl+shift+tab")
+        check(Command.instant("按一下回车") == "> key return" && Command.instant("press return") == "> key return" && Command.instant("按空格") == "> key space")
+        check(Command.instant("向上键") == "> key up" && Command.instant("按下") == "> key down" && Command.instant("按左") == "> key left" && Command.instant("press right") == "> key right")
+        check(Command.instant("继续播放") == "> key play" && Command.instant("pause the music") == "> key play")
+        check(Command.instant("切歌") == "> key next" && Command.instant("previous track") == "> key previous")
+        for words in ["暂停","pause"] { check(Command.stop(words) && Command.instant(words) == nil) }
+        for words in ["volume up","静音","play pause","下一首","previous song"] { check(Command.aside(Command.instant(words) ?? "")) }
+        check(!Command.aside("> key return") && !Command.aside("> scroll down 0.8") && !Command.aside("> run ls"))
         check(Command.stop("等一下！") && Command.stop("打开访达，等一下。") && !Command.stop("不要停止播放"))
         check(Command.stop("Please stop!") && Command.stop("Never mind.") && !Command.stop("stop the music"))
         check(Command.allows("Go ahead.") && !Command.allows("Yes, but wait"))
