@@ -98,7 +98,7 @@ final class Host<V: View>: NSHostingView<V> {
             return
         }
         #endif
-        session.watchAudio(); session.watch()
+        session.watchAudio(); session.observe()
         update.idle = { [weak self] in self.map { $0.session.resting && ($0.session.hidden || $0.session.caption.isEmpty) && !$0.session.hasDraft && $0.pane == nil && $0.ink == nil } ?? false }
         update.start()
         window.delegate = self

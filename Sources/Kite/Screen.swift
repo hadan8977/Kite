@@ -10,20 +10,23 @@ import KiteCore
     private var display: CGDirectDisplayID = 0
     var pinned: CGDirectDisplayID?, marked: CGDirectDisplayID?
     private var latest: CVPixelBuffer?
-    // Anything at all, anything large, and anything new. A ticking clock is neither a page loading nor news.
     private(set) var changed = ContinuousClock.now
-    private var moved = ContinuousClock.now
-    private var stirred = ContinuousClock.now
-    // Something new, or a large change that has come to rest. A film never rests.
-    var news: ContinuousClock.Instant { moved + .milliseconds(500) < .now ? max(stirred, moved) : stirred }
-    // How often each patch of the screen has changed in a row, a second or less apart. Captions are slower than a clock.
-    private var grid = [UInt8](), sampler: Task<Void, Never>?
-    private var ticks = [Int: (last: ContinuousClock.Instant, count: Int)]()
+    private(set) var news = ContinuousClock.now
+    var onFirst: () -> Void = {}, onChange: () -> Void = {}, reselect: () -> Void = {}
+    var followsApp = false
+    private var crossing: Any?
+    private var grid = [UInt8]()
+    private var ticks = [Int: ContinuousClock.Instant]()
+    private var sampling = false
+    private var effect: (until: ContinuousClock.Instant, point: CGPoint?)?
+    // A change where the hand just worked belongs to that action.
+    func expect(_ point: CGPoint?) { effect = (.now + .milliseconds(350), point) }
     private static let unavailable = Issue.setup("Can’t see the screen. Check Screen Recording access.")
-    private static let renderer = CIContext(options: [.cacheIntermediates: false])
+    private nonisolated static let renderer = CIContext(options: [.cacheIntermediates: false])
 
     func stop() {
-        starting?.cancel(); sampler?.cancel()
+        if let crossing { NSEvent.removeMonitor(crossing); self.crossing = nil }
+        starting?.cancel(); effect = nil
         starting = nil; grid = []
         stream?.stopCapture { _ in }
         stream = nil
@@ -33,17 +36,16 @@ import KiteCore
 
     func start() {
         let mouse = NSEvent.mouseLocation, screens = NSScreen.screens
-        let id = pinned ?? marked ?? (screens.count > 1 ? Desktop.stage : nil) ?? screens.first { $0.frame.contains(mouse) }?.cgDirectDisplayID ?? CGMainDisplayID()
+        let id = pinned ?? marked ?? (followsApp && screens.count > 1 ? Desktop.stage : nil) ?? screens.first { $0.frame.contains(mouse) }?.cgDirectDisplayID ?? CGMainDisplayID()
         guard display != id else { return }
         stop()
         guard Access.screen.granted else { return }
 
         display = id
-        sampler = Task {
-            var last = changed
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(300))
-                if changed != last { last = changed; compare() }
+        if screens.count > 1, let area = screens.first(where: { $0.cgDirectDisplayID == id })?.frame {
+            crossing = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+                guard let self, !self.followsApp, !area.contains(NSEvent.mouseLocation) else { return }
+                self.reselect()
             }
         }
         starting = Task {
@@ -61,6 +63,8 @@ import KiteCore
                 config.width = Int((size.width * scale).rounded())
                 config.height = Int((size.height * scale).rounded())
                 config.minimumFrameInterval = CMTime(value: 1, timescale: 10)
+                // The speaker can refer to two earlier frames while the current one is being read.
+                config.queueDepth = 6
                 config.showsCursor = false
                 config.pixelFormat = kCVPixelFormatType_32BGRA
                 let feed = SCStream(filter: filter, configuration: config, delegate: self)
@@ -75,7 +79,7 @@ import KiteCore
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
-        Task { @MainActor in if stream === self.stream { self.stop() } }
+        Task { @MainActor in if stream === self.stream { self.stop(); self.reselect() } }
     }
 
     nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -83,34 +87,56 @@ import KiteCore
               let rows = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let status = rows.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
               let pixels = buffer.imageBuffer else { return }
-        let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
-        let areas = (rows.first?[.dirtyRects] as? [CFDictionary])?.compactMap { CGRect(dictionaryRepresentation: $0) } ?? [CGRect(origin: .zero, size: size)]
         MainActor.assumeIsolated {
             guard stream === self.stream else { return }
             latest = pixels
-            let now = ContinuousClock.now
-            changed = now
-            if areas.reduce(0, { $0 + $1.width * $1.height }) > size.width * size.height / 60 { moved = now }
+            changed = .now
+            sample()
         }
     }
-    // The system reports far more as redrawn than has changed, so small grey copies are compared.
-    private func compare() {
-        guard let latest else { return }
-        let source = CIImage(cvPixelBuffer: latest), width = 192, height = 112
-        let small = source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: 112 / source.extent.height,
-            kCIInputAspectRatioKey: 192 / source.extent.width / (112 / source.extent.height)])
-        var fresh = [UInt8](repeating: 0, count: width * height)
-        Self.renderer.render(small, toBitmap: &fresh, rowBytes: width, bounds: CGRect(x: 0, y: 0, width: width, height: height), format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
-        defer { grid = fresh }
-        guard grid.count == fresh.count else { return }
-        var spots = [Int: Int]()
-        for i in fresh.indices where abs(Int(fresh[i]) - Int(grid[i])) > 12 { spots[i / width / 8 * 24 + i % width / 8, default: 0] += 1 }
-        let now = ContinuousClock.now
-        for patch in spots.keys where spots[patch]! > 1 {
-            let count = ticks[patch].map { now - $0.last < .milliseconds(1500) ? $0.count + 1 : 1 } ?? 1
-            ticks[patch] = (now, count)
-            if count < 4 { stirred = now }
+
+    // One comparison at a time. Never hold the capture queue up for a slow render.
+    private func sample() {
+        guard !sampling, let latest else { return }
+        let stamp = changed, id = display
+        sampling = true
+        Task {
+            let fresh = await Task.detached(priority: .userInitiated) { Self.thumbnail(latest) }.value
+            sampling = false
+            if id == display { compare(fresh, at: stamp) }
+            if changed != stamp { sample() }
         }
+    }
+    private nonisolated static func thumbnail(_ pixels: CVPixelBuffer) -> [UInt8] {
+        let source = CIImage(cvPixelBuffer: pixels)
+        let small = source.transformed(by: .init(scaleX: 192 / source.extent.width, y: 112 / source.extent.height))
+        var fresh = [UInt8](repeating: 0, count: 192 * 112)
+        renderer.render(small, toBitmap: &fresh, rowBytes: 192, bounds: CGRect(x: 0, y: 0, width: 192, height: 112), format: .L8, colorSpace: CGColorSpaceCreateDeviceGray())
+        return fresh
+    }
+    private func compare(_ fresh: [UInt8], at stamp: ContinuousClock.Instant) {
+        let old = grid; grid = fresh
+        guard old.count == fresh.count else { onFirst(); return }
+        var spots = [Int](repeating: 0, count: 24 * 14)
+        for i in fresh.indices where abs(Int(fresh[i]) - Int(old[i])) > 12 {
+            spots[i / 192 / 8 * 24 + i % 192 / 8] += 1
+        }
+        // A movie keeps changing the same patches. A dialog beside it still wakes us.
+        var novel = [Int]()
+        for i in spots.indices where spots[i] > 1 {
+            if ticks[i].map({ stamp - $0 >= .milliseconds(1500) }) ?? true { novel.append(i) }
+            ticks[i] = stamp
+        }
+        guard !novel.isEmpty else { return }
+        if let effect, stamp <= effect.until {
+            let bounds = CGDisplayBounds(display)
+            if let p = effect.point {
+                let x = Int((p.x - bounds.minX) * 24 / bounds.width), y = Int((p.y - bounds.minY) * 14 / bounds.height)
+                if novel.allSatisfy({ abs($0 % 24 - x) <= 2 && abs($0 / 24 - y) <= 1 }) { return }
+            } else if novel.count < 8 { return }
+        }
+        news = stamp
+        onChange()
     }
 
     // The cells of the small grey copy that a part of the screen covers.
@@ -151,25 +177,9 @@ import KiteCore
     func glimpse() -> Glimpse? { latest.map { Glimpse(pixels: $0, cells: grid) } }
     func differs(_ glimpse: Glimpse) -> Bool { grid.count == glimpse.cells.count && zip(grid, glimpse.cells).count { abs(Int($0) - Int($1)) > 12 } * 50 > grid.count }
 
-    func settle(_ least: Duration, most: Duration) async throws {
-        let start = ContinuousClock.now, end = start + most
-        try await Task.sleep(until: min(start + least, end), clock: .continuous)
-        while ContinuousClock.now < min(end, moved + .milliseconds(200)) {
-            try await Task.sleep(until: min(end, moved + .milliseconds(200)), clock: .continuous)
-        }
-    }
-
-    // The first change since a given moment, after a pause. The pause keeps a busy page from being looked at without end.
-    func change(since before: ContinuousClock.Instant, after pause: Duration, within limit: Duration, or called: () -> Bool = { false }) async throws {
-        let start = ContinuousClock.now
-        while !called(), ContinuousClock.now < start + limit, news <= before || ContinuousClock.now < start + pause {
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        if news > before { try await settle(.zero, most: .seconds(1)) }
-    }
-
     func image(_ width: CGFloat, height: CGFloat = .infinity) async throws -> (CGDirectDisplayID, CGImage) {
         try Task.checkCancellation()
+        guard display != 0 else { throw Self.unavailable }
         start()
         let end = ContinuousClock.now + .seconds(2)
         while latest == nil && display != 0 && ContinuousClock.now < end {

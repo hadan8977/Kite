@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 struct Shot {
     let display: CGDirectDisplayID, bounds: CGRect, image: CGImage, jpeg: Data, app: String, pid: pid_t, page: String, text: String, offers: String
-    let marks: String
+    let marks: String, window: AXUIElement?
 
     func place(_ x: Double, _ y: Double) -> CGPoint {
         CGPoint(x: bounds.minX + bounds.width * x / 1000, y: bounds.minY + bounds.height * y / 1000)
@@ -67,7 +67,8 @@ struct Shot {
     private static var stirred: ContinuousClock.Instant?
     static let moved = "The user did something themselves, so this step and the rest were not done. Go on from the new screen"
     // The app in front in the last picture. Someone else may have come to the front since, and keys go wherever that is.
-    static var seen: pid_t?
+    private static var seen: pid_t?
+    static func begin(_ shot: Shot?) { seen = shot?.pid; used = [] }
     static func reset() { last = nil; strayed = false; target = nil; seen = nil; touched = nil; doubted = nil; dragged = nil; cutting = false }
     private static func app() -> NSRunningApplication? {
         if !strayed || target?.isTerminated != false { target = NSWorkspace.shared.frontmostApplication; strayed = false }
@@ -112,7 +113,7 @@ struct Shot {
         guard let field = value(system, kAXFocusedUIElementAttribute) else { return nil }
         return value(field as! AXUIElement, attribute, checked: false) as? String
     }
-    private static var secure: Bool { [false, true].contains { focused(kAXSubroleAttribute, anywhere: $0) == "AXSecureTextField" } }
+    static var secure: Bool { [false, true].contains { focused(kAXSubroleAttribute, anywhere: $0) == "AXSecureTextField" } }
     private static var editing: Bool { ["AXTextField", "AXTextArea", "AXComboBox"].contains(focused(kAXRoleAttribute) ?? "") }
     private static var searching: Bool {
         let field = [kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].compactMap { focused($0) }.joined().lowercased()
@@ -129,18 +130,17 @@ struct Shot {
     }
 
     static func look(_ screen: Screen, drawing: Drawing? = nil) async throws -> Shot {
-        used = []
         await wake(app())
         guard !secure else { throw Issue.hint("Enter the password yourself") }
+        let window = activeWindow()
         let (display, image) = try await screen.image(1920), app = app()
         async let list = Task.detached(priority: .userInitiated) { [pid = app?.processIdentifier ?? 0] in offers(pid, CGDisplayBounds(display)) }.value
         // Clicks are checked against the untouched screen. Only the model sees the ink.
         let (picture, marks) = try drawing?.paint(image) ?? (image, "")
         let jpeg = await Screen.jpeg(picture, under: .max)
         guard !secure else { throw Issue.hint("Enter the password yourself") }
-        seen = app?.processIdentifier
         return Shot(display: display, bounds: CGDisplayBounds(display), image: image, jpeg: jpeg,
-                    app: app?.localizedName ?? "", pid: app?.processIdentifier ?? 0, page: page(app?.processIdentifier ?? 0), text: written(app), offers: await list, marks: marks)
+                    app: app?.localizedName ?? "", pid: app?.processIdentifier ?? 0, page: page(app?.processIdentifier ?? 0), text: written(app), offers: await list, marks: marks, window: window)
     }
     // Chromium shows what is on a page only to those who ask for it, once for as long as the app runs, and some two seconds later.
     private static var waking = [pid_t: Task<Void, Never>]()
@@ -606,6 +606,12 @@ struct Shot {
     }
 
     private static var doubted: Action?, cutting = false, used = [CGPoint]()
+    static func reversible(_ a: Action, _ shot: Shot?) -> Bool {
+        if a.verb == .type { return editing && !a.text.contains { $0.isNewline || $0.isNumber } }
+        guard a.verb == .click, let shot, label(a, shot) == nil,
+              let element = spot(target(a, shot).point)?.element else { return false }
+        return ["AXTextField", "AXTextArea", "AXComboBox", "AXPopUpButton"].contains(value(element, kAXRoleAttribute) as? String ?? "")
+    }
     static func perform(_ a: Action, _ shot: Shot?, _ screen: Screen) async throws -> String? {
         try Task.checkCancellation()
         // What Kite opens may bring another app forward, and that one is meant: by name, with two clicks, a menu, or ⌘ with tab, space, H, Q, O or ↓.
@@ -629,7 +635,13 @@ struct Shot {
         if a.verb.usesMouse { return try await pointer(a, shot, screen) }
         return strayed ? try await borrow { try await keyboard(a) } : try await keyboard(a)
     }
+    static func sameWindow(_ shot: Shot) -> Bool { shot.window == nil || shot.window == activeWindow() }
+    private static func activeWindow() -> AXUIElement? {
+        guard let app = app(), let element = value(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute) else { return nil }
+        return (element as! AXUIElement)
+    }
     private static func keyboard(_ a: Action) async throws -> String? {
+        try Task.checkCancellation()
         guard !secure else { return "Passwords are for the user to type" }
         switch a.verb {
         case .key:
@@ -653,16 +665,28 @@ struct Shot {
             }
             // One line takes no line breaks: each would press Return.
             if a.text.trimmingCharacters(in: .newlines).contains(where: \.isNewline), focused(kAXRoleAttribute) == "AXTextField" { return "The cursor is in a one-line field. Click into the body first" }
-            for (index, line) in a.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
-                if index > 0 { try press(36) }
-                var units = [UInt16]()
-                for scalar in line.unicodeScalars {
-                    let encoded = String(scalar).utf16
-                    if units.count + encoded.count > 20 { try press(0, [], units); units.removeAll() }
-                    units.append(contentsOf: encoded)
-                }
-                if !units.isEmpty { try press(0, [], units) }
+            let window = activeWindow()
+            var sent = 0
+            func write(_ units: [UInt16]) async throws -> Bool {
+                if sent > 0 { await Task.yield() }
+                try Task.checkCancellation()
+                guard touched == nil, window == activeWindow(), !secure else { return false }
+                if units.isEmpty { try press(36) } else { try press(0, [], units) }
+                sent += max(1, units.count)
+                return true
             }
+            func interrupted() -> String { "Typing stopped after \(sent) UTF-16 units. Check what is already there." }
+            var units = [UInt16]()
+            for scalar in a.text.replacing("\r\n", with: "\n").unicodeScalars {
+                let encoded = String(scalar).utf16, newline = CharacterSet.newlines.contains(scalar)
+                if !units.isEmpty && (newline || units.count + encoded.count > 20) {
+                    if try await !write(units) { return interrupted() }
+                    units.removeAll(keepingCapacity: true)
+                }
+                if newline { if try await !write([]) { return interrupted() } }
+                else { units.append(contentsOf: encoded) }
+            }
+            if !units.isEmpty, try await !write(units) { return interrupted() }
         default: break
         }
         return nil
@@ -696,6 +720,7 @@ struct Shot {
         let menu = menuOpen(spot.pid), opens = !menu && spot.element.flatMap { read($0) }?.role == "AXPopUpButton", shared = strayed && ![.scroll, .drag].contains(a.verb)
         if shared && !gate.shut() { return occupied }
         defer { if shared { releaseOnceClosed(spot.pid) } }
+        screen.expect(point)
         let reason = try await deliver(a, spot, point, shot)
         // The keys that follow are for the app that was clicked. The Dock and the menu bar hand over to another.
         if [.click, .pick, .triple].contains(a.verb) { seen = NSRunningApplication(processIdentifier: spot.pid)?.activationPolicy == .regular ? spot.pid : nil }

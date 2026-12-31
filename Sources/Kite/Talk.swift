@@ -303,11 +303,12 @@ import KiteCore
         frame = Task {
             defer { if self.line?.socket === line.socket { frame = nil } }
             try await Task.sleep(until:next,clock:.continuous)
+            guard looking() else { return }
             let stamp = screen.changed
             if wire != .realtime { next = .now.advanced(by:.seconds(1)) }
             let omni = wire == .omni || wire == .seed
             guard let jpeg = try? await Desktop.capture(screen, width: omni ? 1280 : 1920, height: omni ? 720 : .infinity,
-                                                       under: omni ? 189_999 : .max).jpeg, !jpeg.isEmpty else { return }
+                                                       under: omni ? 189_999 : .max).jpeg, !jpeg.isEmpty, looking() else { return }
             do {
                 switch wire {
                 case .omni, .seed:

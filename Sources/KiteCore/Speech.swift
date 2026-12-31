@@ -6,7 +6,7 @@ public enum Speech {
             "user": ["uid": "kite"],
             "audio": ["format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1] as [String: Any],
             "request": ["model_name": "bigmodel", "result_type": "full", "show_utterances": true,
-                        "enable_itn": true, "enable_punc": true, "enable_nonstream": false,
+                        "enable_itn": true, "enable_punc": true, "enable_nonstream": true,
                         "enable_accelerate_text": true, "end_window_size": 400] as [String: Any]
         ]
         return packet(try JSONSerialization.data(withJSONObject: params), number: 1, header: true)

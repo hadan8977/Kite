@@ -198,7 +198,7 @@ extension Session {
         if asking { return .question(pending, phase == .hearing ? transcript : "") }
         if phase == .hearing && !transcript.isEmpty { return .user(transcript) }
         // What was said during the work stays until the hands have read it.
-        if !added.isEmpty { return .user(added.joined(separator: "\n")) }
+        if !messages.isEmpty { return .user(messages.joined(separator: "\n")) }
         return caption.isEmpty ? nil : .kite(caption)
     }
 }

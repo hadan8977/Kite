@@ -45,10 +45,6 @@ struct Memory {
         return NLLanguageRecognizer.dominantLanguage(for: signs >= others ? words.replacing(#/\p{Latin}+/#, with: " ") : words)?.rawValue
     }
     var said: String { memos.last { $0.role == .kite }?.text ?? "" }
-    // The beginning of a sentence that has gone on since.
-    mutating func outgrow(_ words: String) {
-        if let i = memos.lastIndex(where: { $0.role == .user }), memos[i].text.hasPrefix("User: " + words) { memos[i].text = "Heard so far: " + words }
-    }
     // Takes back a picture nobody would look at.
     mutating func blind() { if let i = memos.lastIndex(where: { !$0.images.isEmpty }) { memos[i].images = [] } }
     // Once looking is switched off, nothing seen before goes out either.

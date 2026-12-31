@@ -19,13 +19,26 @@ import Foundation
     }
 
     static func run(_ command: String, free: Bool, until called: () -> Bool) async throws -> (status: Int32?, text: String) {
-        let process = Process(), output = FileManager.default.temporaryDirectory.appending(path: "kite-\(UUID().uuidString.prefix(8)).txt")
+        let process = Process(), work = FileManager.default.temporaryDirectory.appending(path: "kite-\(UUID())")
+        let output = work.appendingPathExtension("txt")
+        // macOS checks unlink even to rename a temporary file. Work on copies, away from the originals.
+        if !free { try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+        defer {
+            if !free {
+                let group = process.processIdentifier
+                Task.detached {
+                    // A child started with & may still be using this folder.
+                    while group > 0 && kill(-group, 0) == 0 { try? await Task.sleep(for: .seconds(1)) }
+                    try? FileManager.default.removeItem(at: work)
+                }
+            }
+        }
         FileManager.default.createFile(atPath: output.path, contents: nil)
         let shell = ["/bin/zsh", "-lc", "path+=(/opt/homebrew/bin /usr/local/bin)\n" + command]
         let line = free ? shell : ["/usr/bin/sandbox-exec", "-p", fence] + shell
         process.executableURL = URL(filePath: line[0]); process.arguments = Array(line.dropFirst())
         process.environment = ProcessInfo.processInfo.environment.merging(["TERM": "dumb", "LANG": "en_US.UTF-8"]) { $1 }
-        process.currentDirectoryURL = URL(filePath: NSHomeDirectory())
+        process.currentDirectoryURL = free ? URL(filePath: NSHomeDirectory()) : work
         let file = try FileHandle(forWritingTo: output)
         process.standardInput = FileHandle.nullDevice; process.standardOutput = file; process.standardError = file
         try process.run(); try? file.close()
@@ -47,7 +60,10 @@ import Foundation
         defer { left.removeAll { !$0.process.isRunning } }
         return left.map { $0.process.isRunning ? "Still running, do not start it again: \($0.command)" : "Ended with status \($0.process.terminationStatus): \($0.command)\n" + tail($0.output) }
     }
-    static func stop() { groups.forEach { kill(-$0, SIGTERM) }; groups = []; left = [] }
+    static func hold(_ yes: Bool) {
+        groups = groups.filter { kill(-$0, yes ? SIGSTOP : SIGCONT) == 0 }
+    }
+    static func stop() { groups.forEach { kill(-$0, SIGTERM); kill(-$0, SIGCONT) }; groups = []; left = [] }
     // The end says how it went. The beginning says what it was.
     private static func tail(_ file: URL) -> String {
         let text = String(decoding: (try? Data(contentsOf: file, options: .mappedIfSafe)) ?? Data(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
