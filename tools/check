@@ -44,10 +44,10 @@ untranslated() {
 }
 
 version=$(sed -n 's/.*<key>CFBundleShortVersionString<\/key><string>\([0-9.]*\)<.*/\1/p' Packaging/Info.plist)
-if [ -n "$version" ] && grep -Fxq "# Kite $version" README.md && grep -Fq "Kite-$version-arm64.dmg" README.md; then
+if [ -n "$version" ] && grep -Fq "源码版本 $version。" docs/development.md && grep -Fq "Kite-$version-arm64.dmg" docs/development.md; then
   report "版本号" ""
 else
-  report "版本号" "请核对 Info.plist、README 标题和安装包名"
+  report "版本号" "请核对 Info.plist 和 docs/development.md 中的版本号及安装包名"
 fi
 
 report "中文翻译（只查直接写在调用里的文字）" "$(untranslated 2>&1 || echo 没有查完)"
