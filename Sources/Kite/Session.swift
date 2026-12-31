@@ -547,7 +547,7 @@ Looking for something or comparing versions, open every candidate and judge by i
                 guard allowed else { throw Issue.setup("Microphone access denied") }
                 let mac = route.wire == .mac ? try await MacDictation() : nil
                 guard self.micID == micID else { return }
-                try sound.mic(format: mac?.input ?? Sound.pcm(route.rate), continuous: settings.conversation) { [weak self] event, level in
+                try sound.mic(settings.input, format: mac?.input ?? Sound.pcm(route.rate), continuous: settings.conversation) { [weak self] event, level in
                     guard let self, self.micID == micID, self.live else { return }
                     self.meter.hear(level)
                     if let samples = event { self.listen(samples, mac: mac) }
@@ -583,6 +583,7 @@ Looking for something or comparing versions, open every candidate and judge by i
         ear = Task { [spoken] in await withTaskCancellationHandler { await hear(samples, mac, spoken, after: last) } onCancel: { last?.cancel() } }
     }
     private var heard = [String](), missed: Error?, spoken = 0, aloud = false
+    private var lastScroll: String?
     private func hear(_ samples: Gateway.Samples, _ mac: MacDictation?, _ id: Int, after last: Task<Void, Never>?) async {
         var first = true, result = Result<String, Error>.success("")
         func all(_ last: String = "") -> String { (heard + [last]).filter { !$0.isEmpty }.joined(separator: " ") }
@@ -592,8 +593,9 @@ Looking for something or comparing versions, open every candidate and judge by i
                 if first { first = false; measure("first-partial") }
                 transcript = all(part.text)
                 // The sentence may finish: "停一下，先…" is more than a stop.
-                sound.shortCommand(Command.stop(part.text) || Command.allows(part.text) || Command.app(part.text) != nil || Command.instant(part.text) != nil)
-                if !part.final { grow(transcript) }
+                let local = Command.instant(transcript, after: lastScroll) != nil
+                sound.shortCommand(local || Command.stop(part.text) || Command.allows(part.text) || Command.app(part.text) != nil)
+                if !part.final, !local { grow(transcript) }
             })
         } catch { result = .failure(error) }
         measure("asr-final"); await last?.value
@@ -609,10 +611,17 @@ Looking for something or comparing versions, open every candidate and judge by i
             else { drop(); servicePage = .voice; fail(missed, turn) }
         } else {
             var words = all()
+            let line = Command.instant(words, after: lastScroll)
+            if work != nil, !unsure, !settings.guideOnly, let line, Command.aside(line), let action = Action.parse(line) {
+                resume()
+                if action.verb == .key { _ = try? Desktop.media(action.text) }
+                else { _ = try? await Shell.run(action.text, free: settings.trusting) { false } }
+                return
+            }
             let long = onset.duration(to: .now) > .seconds(1.5)
             // The answer is begun while it is being settled for whom this was. Nobody waits twice, and nothing shows until it is clear.
             grow(words, over: true)
-            if !words.isEmpty, !Command.nods(words), Command.app(words) == nil, Command.instant(words) == nil {
+            if !words.isEmpty, !Command.nods(words), Command.app(words) == nil, line == nil {
                 var whom = await whose(words)
                 // The rest of half a sentence joins it. If nothing comes, what there is has to do.
                 let end = ContinuousClock.now + .seconds(whom == "half" ? 3 : 0)
@@ -900,12 +909,17 @@ Only act knows how the work stands: never say that something is done, found or b
         guard drawing == nil, !settings.guideOnly, goals.count < 2 else { return false }
         // A sentence still going on may stop in the middle of a name, and a command may turn out to be the start of something else.
         let whole = asked == nil || sentence.over
-        if whole, let line = Command.instant(words) {
-            let shot = vision && line.contains("scroll") ? try await Desktop.look(screen) : nil, r = Round()
-            r.asked = asked; hands = true; Desktop.seen = nil
-            let at = line.contains("scroll") ? line.replacing("scroll", with: "scroll " + (shot.map(Desktop.middle) ?? "500 500")) : line
-            try await play(r, AsyncThrowingStream { $0.yield(at + "\n"); $0.finish() }, shot, heard: true)
-            guard r.results.isEmpty, !r.failed, !r.taken.isEmpty else { hands = false; doing = ""; return false }
+        if whole, let line = Command.instant(words, after: lastScroll) {
+            if let scroll = line.wholeMatch(of: #/> scroll (.+)/#) {
+                if try await gaveWay() { return true }
+                guard added.isEmpty, try await Desktop.scroll(String(scroll.1)) else { return true }
+                lastScroll = line
+            } else {
+                let r = Round()
+                r.asked = asked; Desktop.seen = nil
+                try await play(r, AsyncThrowingStream { $0.yield(line + "\n"); $0.finish() }, nil, heard: true)
+                guard r.results.isEmpty, !r.failed, !r.taken.isEmpty else { return true }
+            }
             memory.add(.user, "User: " + words); memory.add(.kite, line + "\n> done"); return true
         }
         if let name = Command.app(words) {

@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.hidsystem
 import KiteCore
 import UniformTypeIdentifiers
 
@@ -70,13 +71,17 @@ struct Shot {
         if !strayed || target?.isTerminated != false { target = NSWorkspace.shared.frontmostApplication; strayed = false }
         return target
     }
-    // The display with the window Kite works in. The user's pointer may be on another by then.
-    static var stage: CGDirectDisplayID? {
+    private static var middle: CGPoint? {
         guard let target, let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]],
               let window = windows.first(where: { $0[kCGWindowOwnerPID] as? pid_t == target.processIdentifier && $0[kCGWindowLayer] as? Int == 0 }),
               let box = window[kCGWindowBounds], let frame = CGRect(dictionaryRepresentation: box as! CFDictionary) else { return nil }
+        return CGPoint(x: frame.midX, y: frame.midY)
+    }
+    // The display with the window Kite works in. The user's pointer may be on another by then.
+    static var stage: CGDirectDisplayID? {
+        guard let middle else { return nil }
         var id = CGDirectDisplayID(), count = UInt32()
-        return CGGetDisplaysWithPoint(CGPoint(x: frame.midX, y: frame.midY), 1, &id, &count) == .success && count > 0 ? id : nil
+        return CGGetDisplaysWithPoint(middle, 1, &id, &count) == .success && count > 0 ? id : nil
     }
     // The user just clicked or typed: in the app Kite works in, or in another.
     static func meet(_ event: NSEvent) {
@@ -134,11 +139,6 @@ struct Shot {
         seen = app?.processIdentifier
         return Shot(display: display, bounds: CGDisplayBounds(display), image: image, jpeg: jpeg,
                     app: app?.localizedName ?? "", pid: app?.processIdentifier ?? 0, page: page(app?.processIdentifier ?? 0), text: written(app), offers: await list, marks: marks)
-    }
-    // The middle of the window in front, as the model would write it.
-    static func middle(_ shot: Shot) -> String {
-        guard let window = value(AXUIElementCreateApplication(shot.pid), kAXFocusedWindowAttribute).map({ $0 as! AXUIElement }), let frame = read(window)?.frame, frame.width > 0 else { return "500 500" }
-        return "\(Int((frame.midX - shot.bounds.minX) * 1000 / shot.bounds.width)) \(Int((frame.midY - shot.bounds.minY) * 1000 / shot.bounds.height))"
     }
     // Chromium shows what is on a page only to those who ask for it, once for as long as the app runs, and some two seconds later.
     private static var waking = [pid_t: Task<Void, Never>]()
@@ -353,6 +353,18 @@ struct Shot {
         "alt": .maskAlternate, "option": .maskAlternate, "opt": .maskAlternate, "⌥": .maskAlternate,
         "ctrl": .maskControl, "control": .maskControl, "⌃": .maskControl, "fn": .maskSecondaryFn]
 
+    static func media(_ key: String) throws -> Bool {
+        let keys = ["play": NX_KEYTYPE_PLAY, "next": NX_KEYTYPE_NEXT, "previous": NX_KEYTYPE_PREVIOUS]
+        guard let code = keys[key.lowercased()] else { return false }
+        guard AXIsProcessTrusted() else { throw Issue.setup("Accessibility access denied") }
+        guard !secure else { return false }
+        for state in [0xa00, 0xb00] {
+            let event = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: UInt(state)),
+                                            timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: Int(code) << 16 | state, data2: -1)
+            try send(event?.cgEvent)
+        }
+        return true
+    }
     private static func shortcut(_ text: String) -> (key: CGKeyCode, flags: CGEventFlags)? {
         let text = text.split(separator: " ").first.map(String.init) ?? text
         var parts = text.lowercased().components(separatedBy: "+").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -598,6 +610,7 @@ struct Shot {
         if a.verb == .save { return await Files.desk.save(a.text) }
         if a.verb == .mv { return await Files.desk.move(a.text) }
         if a.verb == .rm { return await Files.desk.trash(a.text) }
+        if a.verb == .key, try media(a.text) { return nil }
         guard AXIsProcessTrusted() else { throw Issue.setup("Accessibility access denied") }
         if !a.verb.usesMouse, let seen, let now = app(), now.processIdentifier != seen { return "\(now.localizedName ?? "Another app") has come to the front, so nothing was typed. Look again" }
         // Shortcuts and browsers listen to the keyboard only in front.
@@ -691,25 +704,36 @@ struct Shot {
         try await act(a, point, shot, spot)
         return nil
     }
+    static func scroll(_ text: String) async throws -> Bool {
+        guard AXIsProcessTrusted() else { throw Issue.setup("Accessibility access denied") }
+        guard !strayed, touched == nil, !secure, let pid = app()?.processIdentifier,
+              let point = middle, let spot = spot(point), spot.pid == pid else { return false }
+        turn += 1
+        try await wheel(text, point, spot.frame, spot)
+        return true
+    }
+    private static func wheel(_ text: String, _ point: CGPoint, _ bounds: CGRect, _ spot: Spot?) async throws {
+        let parts = text.lowercased().split(whereSeparator: \.isWhitespace)
+        let direction = parts.first ?? "down"
+        let horizontal = direction == "left" || direction == "right"
+        let screens = min(50, max(0.1, Double(parts.dropFirst().first ?? "") ?? 1))
+        let distance = horizontal ? bounds.width : bounds.height
+        let step = Int32(distance * 0.85 / 12) * (direction == "up" || direction == "left" ? 1 : -1)
+        for _ in 0..<Int((screens * 12).rounded()) {
+            let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                wheel1: horizontal ? 0 : step, wheel2: horizontal ? step : 0, wheel3: 0)
+            wheel?.location = point
+            try send(wheel, spot)
+            try await Task.sleep(for: .milliseconds(9))
+        }
+    }
     private static func act(_ a: Action, _ point: CGPoint, _ shot: Shot, _ spot: Spot?) async throws {
         try mouse(.mouseMoved, point, spot)
         try await Task.sleep(for: .milliseconds(15))
         switch a.verb {
         case .move: try await Task.sleep(for: .milliseconds(200))
         case .scroll:
-            let parts = a.text.lowercased().split(whereSeparator: \.isWhitespace)
-            let direction = parts.first ?? "down"
-            let horizontal = direction == "left" || direction == "right"
-            let screens = min(50, max(0.1, Double(parts.dropFirst().first ?? "") ?? 1))
-            let distance = horizontal ? shot.bounds.width : shot.bounds.height
-            let step = Int32(distance * 0.85 / 12) * (direction == "up" || direction == "left" ? 1 : -1)
-            for _ in 0..<Int((screens * 12).rounded()) {
-                let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                    wheel1: horizontal ? 0 : step, wheel2: horizontal ? step : 0, wheel3: 0)
-                wheel?.location = point
-                try send(wheel, spot)
-                try await Task.sleep(for: .milliseconds(9))
-            }
+            try await wheel(a.text, point, shot.bounds, spot)
         case .drag:
             let end = shot.place(a.at[2], a.at[3])
             try mouse(.leftMouseDown, point, spot, 1)
