@@ -1,0 +1,72 @@
+#!/bin/bash
+# Exit 0 for success, 1 for a failure, 2 for incomplete checks without failures.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+failed=0 skipped=0
+
+report() {
+  if [ -z "$2" ]; then echo "通过  $1"; return; fi
+  echo "失败  $1"; printf '%s\n' "$2" | sed 's/^/      /'; failed=1
+}
+skip() { echo "未跑  $1：$2"; skipped=1; }
+run() {
+  local name=$1 out why; shift
+  if out=$("$@" 2>&1); then report "$name" ""; return; fi
+  why=$(printf '%s\n' "$out" | grep 'error:' | sort -u | head -20)
+  report "$name" "${why:-$(printf '%s\n' "$out" | tail -20)
+（$* 没有成功）}"
+  return 1
+}
+
+# Interface text written directly in a call and missing from the Chinese table: a Chinese interface shows it in English
+# without any error. Names that stay as they are belong in the table too. Text chosen by a condition or kept in a list
+# is not seen here.
+untranslated() {
+  perl -e '
+    use strict; my (%text, %call, @lines); my $table = shift;
+    open my $in, "<", $table or die "打不开 $table\n";
+    while (<$in>) {
+      s/\s+$//; next if /^$|^\/\/|^\/\*.*\*\/$/;
+      /^"((?:[^"\\]|\\.)*)" = "((?:[^"\\]|\\.)*)";$/ or do { print "$table:$. 格式不对\n"; next };
+      $text{$1} = 1;
+    }
+    for my $file (@ARGV) { open my $in, "<", $file or die "打不开 $file\n"; while (<$in>) {
+      push @lines, ["$file:$.", $_]; $call{$1} = 1 if /func (\w+)\(\w+ \w+: LocalizedString/ } }
+    my $calls = join "|", "String\\(localized: ", "Issue\\.\\w+\\(", map "\\b$_\\(", sort(keys %call),
+      qw(Text Button Toggle Label Picker TextField SecureField Section Link LabeledContent Menu help accessibilityLabel);
+    my $value = qr/\\(\((?:[^()]++|(?-1))*+\))/;  # \(…), brackets inside included
+    for (@lines) { my ($at, $line) = @$_;
+      while ($line =~ /(?:$calls)"((?:$value|[^"\\]|\\[^(])+)"/g) {
+        my $said = $1; next if $text{$said};
+        (my $shape = quotemeta($said =~ s/$value/\0/gr)) =~ s/\\\0/%(?:\\d+\\\$)?(?:@|l*[du]|l?f)/g;
+        print "$at “$said”不在中文表里\n" unless $said =~ $value && grep /^$shape$/, keys %text } }
+  ' Packaging/zh-Hans.lproj/Localizable.strings Sources/Kite/*.swift
+}
+
+version=$(sed -n 's/.*<key>CFBundleShortVersionString<\/key><string>\([0-9.]*\)<.*/\1/p' Packaging/Info.plist)
+if [ -n "$version" ] && grep -Fxq "# Kite $version" README.md && grep -Fq "Kite-$version-arm64.dmg" README.md; then
+  report "版本号" ""
+else
+  report "版本号" "请核对 Info.plist、README 标题和安装包名"
+fi
+
+report "中文翻译（只查直接写在调用里的文字）" "$(untranslated 2>&1 || echo 没有查完)"
+
+# Only where, never the key itself.
+pattern='sk[-_][A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{30,}|xai-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY'
+if files=$(grep -rIlE --exclude-dir=.git --exclude-dir=.build --exclude-dir=dist --exclude='.env*' --exclude='*.local' "$pattern" .); then
+  report "常见密钥格式" "$files"
+elif [ $? = 1 ]; then report "常见密钥格式" ""
+else report "常见密钥格式" "文件扫描失败"; fi
+
+if git rev-parse HEAD >/dev/null 2>&1; then
+  report "本地提交作者使用 GitHub noreply 地址" "$(git log HEAD --not --remotes --format='%h %ae' |
+    awk '!/@users\.noreply\.github\.com$/ {print $1}' || echo 无法读取提交)"
+else skip "提交作者" "这里不是 Git 目录"; fi
+
+if [ "$(uname)" = Darwin ] && command -v swift >/dev/null; then
+  if run "编译" swift build; then run "KiteCore 自检" swift run KiteChecks; else skip "KiteCore 自检" "编译没有通过"; fi
+else skip "编译和 KiteCore 自检" "需要 Mac 上的 Swift"; fi
+
+[ $failed = 0 ] || exit 1
+[ $skipped = 0 ] || exit 2

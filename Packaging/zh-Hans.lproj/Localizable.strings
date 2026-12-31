@@ -23,6 +23,7 @@
 "Kite Ink" = "Kite Ink";
 "Kite Words" = "Kite Words";
 "Kite Hand" = "Kite Hand";
+"Kite Tap" = "Kite Tap";
 "Kite Marker" = "Kite Marker";
 "Display changed" = "屏幕变了";
 "Open Finder" = "打开访达";
@@ -52,6 +53,7 @@
 "Rectangle" = "框选";
 "Arrow" = "箭头";
 "Done Esc" = "结束 Esc";
+"Esc" = "Esc";
 "Esc Esc" = "Esc Esc";
 "Esc twice" = "连按两下 Esc";
 "⌥ Esc" = "⌥ Esc";
