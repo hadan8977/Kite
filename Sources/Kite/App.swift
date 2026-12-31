@@ -24,6 +24,9 @@ final class Panel: NSPanel {
         backgroundColor = .clear
         collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
     }
+    func fade(_ alpha: CGFloat, _ time: Double, then: (@MainActor @Sendable () -> Void)? = nil) {
+        NSAnimationContext.runAnimationGroup({ $0.duration = previewing ? 0 : time; animator().alphaValue = alpha }, completionHandler: { MainActor.assumeIsolated { then?() } })
+    }
 }
 
 // Controls answer the first click without taking the keyboard from the app underneath.
@@ -49,7 +52,7 @@ final class Host<V: View>: NSHostingView<V> {
     var dragging: NSWindow?
     var window: Panel!
     var host: Host<Bar>!
-    private(set) var words: Panel!
+    private(set) var sheet: Sheet?
     let update = Update()
     private var pane: NSWindow?
     private var tour: Tour?
@@ -60,7 +63,7 @@ final class Host<V: View>: NSHostingView<V> {
     private var ink: Panel?
     private var anchor = CGPoint.zero
     private var marked = CGRect.null
-    private var hideMarker: Task<Void, Never>?
+    private var about = [Screen.Scrap]()
     private var hotkey: EventHotKeyRef?
     private var drawKey: EventHotKeyRef?
     private var stopKey: EventHotKeyRef?
@@ -71,16 +74,13 @@ final class Host<V: View>: NSHostingView<V> {
         host = Host(rootView: Bar(s: session))
         host.sizingOptions = []
         window.contentView = host
-        let sheet = Host(rootView: Words(s: session, grace: session.grace))
-        sheet.sizingOptions = []
-        paper(sheet)
-        Desktop.passThrough = { [weak self] active in
-            self?.window.ignoresMouseEvents = active; self?.words.ignoresMouseEvents = active; self?.worn = true
-        }
+        Desktop.passThrough = { [weak self] active in self?.window.ignoresMouseEvents = active }
         Desktop.writing = { [weak self] in self?.writing ?? false }
         Desktop.caught = { [weak self] in self?.session.takeBack() }
         Desktop.left = { [weak self] in self?.session.leave() }
+        Desktop.aim = { [weak self] in self?.aim($0) ?? $0 }
         Desktop.showHand = { [weak self] in self?.hand($0) }
+        Desktop.tap = { [weak self] in self?.tap() }
         session.layout = { [weak self] in self?.resize() }
         session.composing = { [weak self] in
             (self?.window.firstResponder as? NSTextView)?.hasMarkedText() ?? false
@@ -129,7 +129,6 @@ final class Host<V: View>: NSHostingView<V> {
     }
     func dropped() {
         defer { dragging = nil }
-        guard dragging === window else { spot = (CGPoint(x: words.frame.minX + Bar.inset, y: words.frame.maxY - Bar.inset), (words.screen?.visibleFrame.minY ?? 0) + Bar.gap); return }
         let frame = window.frame
         anchor = CGPoint(x: frame.midX + session.shift, y: session.flipped ? frame.minY + Self.slack + Self.head : frame.maxY - Self.slack)
         if let area = screen?.visibleFrame { anchor = pinned(area) }
@@ -182,66 +181,65 @@ final class Host<V: View>: NSHostingView<V> {
         if session.compact, session.working { yieldKey() }
     }
 
-    // The words stand under the bar, or beside what they are about, and stay there as long as they last. The user may drag them.
-    private var spot: (corner: CGPoint, floor: CGFloat)?, subject: CGPoint?, spoken = false, rest: Task<Void, Never>?, glass = CGRect.zero, worn = false
-    // Clicks where a window is empty go to what is behind, until it has once been told which clicks to take. So the next words get a new one.
-    private func paper(_ sheet: NSView?) {
-        words?.contentView = nil; words?.orderOut(nil)
-        words = Panel("Kite Words"); words.becomesKeyOnlyIfNeeded = true; words.contentView = sheet; worn = false
-    }
-    // The window reaches as far as its glass, or further, the way the words will grow.
-    private func stand(_ room: CGFloat = 0) {
-        let room = max(room, glass.height), frame = CGRect(x: glass.minX, y: session.rising ? glass.minY : glass.maxY - room, width: glass.width, height: room).insetBy(dx: -Bar.inset, dy: -Bar.inset)
-        if frame != words.frame { words.setFrame(frame, display: true) }
-    }
+    // The words stand beside what they are about, or under the bar. What is said about something else gets a glass of its own there, so nothing slides across the screen.
     private func speak() {
-        guard let said = session.said, !session.hidden, pane == nil else {
-            spot = nil; subject = nil
-            guard spoken else { return }
-            spoken = false
-            fade(0) { [weak self] in if self?.spoken == false { self?.words.orderOut(nil) } }
-            return
+        guard let said = session.said, !session.hidden, pane == nil else { dismiss(); return }
+        var about: CGPoint?
+        if case .kite = said { about = session.about }
+        let taps = session.asking || session.remedy != nil
+        if sheet == nil || sheet?.about != about || sheet?.asks != taps {
+            dismiss()
+            sheet = Sheet(session, about, asks: taps, seat: about.flatMap(beside))
+            sheet?.grew = { [weak self] in self?.speak() }
         }
-        guard dragging !== words, let area = screen?.frame else { return }
-        if !spoken, worn { paper(words.contentView) }
-        let size = CGSize(width: Words.width, height: Words.height(session.tall, buttons: session.asking || session.remedy != nil)), bar = session.size.height
-        if case .kite = said, session.about != subject { subject = session.about; spot = subject.flatMap(beside) }
-        var corner = CGPoint(x: min(max(area.minX + Bar.gap, anchor.x - size.width / 2), area.maxX - Bar.gap - size.width),
-                             y: session.flipped ? anchor.y - Self.head + Bar.gap + bar + 8 + size.height : anchor.y - Bar.gap - bar - 8)
-        if case .kite = said, let spot { corner = CGPoint(x: spot.corner.x, y: max(spot.corner.y, spot.floor + size.height)) }
-        // A window that grew with every line would shake what is written on its glass. It takes room for the longest words at once, and gives it back when they rest.
-        let rising = if case .kite = said, spot != nil { false } else { session.flipped }
-        if session.rising != rising { session.rising = rising }
-        glass = CGRect(x: corner.x.rounded(), y: (corner.y - size.height).rounded(), width: size.width, height: size.height)
-        let room = words.frame.height - Bar.inset * 2
-        stand(previewing ? 0 : spoken && size.height <= room ? room : Words.height(Words.most, buttons: true))
-        rest?.cancel()
-        rest = Task {
-            try? await Task.sleep(for: .milliseconds(700))
-            if !Task.isCancelled, spoken, dragging !== words { stand() }
+        guard let sheet, let area = screen?.frame else { return }
+        let size = sheet.size
+        if let seat = sheet.seat {
+            // Longer words grow away from their subject, and never off the screen.
+            sheet.glass = CGRect(x: seat.trailing ? seat.corner.x - size.width : seat.corner.x, y: seat.rising ? seat.corner.y : max(seat.floor, seat.corner.y - size.height), width: size.width, height: size.height)
+        } else {
+            let y = session.flipped ? anchor.y - Self.head + Bar.gap + session.size.height + 8 : anchor.y - Bar.gap - session.size.height - 8 - size.height
+            sheet.glass = CGRect(x: min(max(area.minX + Bar.gap, anchor.x - size.width / 2), area.maxX - Bar.gap - size.width).rounded(), y: y.rounded(), width: size.width, height: size.height)
         }
-        guard !spoken else { return }
-        spoken = true
-        if !words.isVisible { words.alphaValue = 0 }
-        if !previewing { words.orderFrontRegardless() }
-        fade(1)
+        sheet.show(rising: sheet.seat?.rising ?? session.flipped)
+        tidy()
     }
-    private func fade(_ alpha: CGFloat, then: (@MainActor @Sendable () -> Void)? = nil) {
-        guard !previewing else { words.alphaValue = alpha; return }
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.16; words.animator().alphaValue = alpha }, completionHandler: { MainActor.assumeIsolated { then?() } })
-    }
-    // Next to a point, never over it, on the side where least is covered. There is room for a few lines, and longer words grow away from it.
-    private func beside(_ point: CGPoint) -> (corner: CGPoint, floor: CGFloat)? {
-        let top = NSScreen.screens.first?.frame.maxY ?? 0, p = CGPoint(x: point.x, y: top - point.y)
+    private func dismiss() { sheet?.leave(); sheet = nil }
+    // Next to a point, never over it nor over a mark, on the side where least is covered. On an empty spot the words stand right there.
+    private func beside(_ point: CGPoint) -> Sheet.Seat? {
+        let p = CGPoint(x: point.x, y: top - point.y)
         guard let area = NSScreen.screens.first(where: { $0.frame.contains(p) })?.visibleFrame.insetBy(dx: 12, dy: 12) else { return nil }
-        let size = CGSize(width: Words.width, height: 124), gap: CGFloat = 32
-        let x = min(max(area.minX, p.x - size.width / 2), area.maxX - size.width), y = min(max(area.minY, p.y + 24 - size.height), area.maxY - size.height)
-        let boxes = [CGPoint(x: p.x + gap, y: y), CGPoint(x: x, y: p.y - gap - size.height), CGPoint(x: p.x - gap - size.width, y: y), CGPoint(x: x, y: p.y + gap)]
-            .map { CGRect(origin: $0, size: size) }.filter { area.contains($0) && !$0.intersects(window.frame) && !$0.intersects(marked) }
-        let best = boxes.min { a, b in clutter(a, top) < clutter(b, top) }
-        return best.map { (CGPoint(x: $0.minX, y: $0.maxY), $0.minY > p.y ? $0.minY : area.minY) }
+        let w = Words.width, h: CGFloat = 124, gap: CGFloat = 32, y = min(max(area.minY, p.y + 24 - h), area.maxY - h), x = min(max(area.minX, p.x - 40), area.maxX - w)
+        func seat(_ x: CGFloat, _ y: CGFloat, from dx: CGFloat, _ dy: CGFloat) -> (seat: Sheet.Seat, cost: Int)? {
+            let box = CGRect(x: x.rounded(), y: y.rounded(), width: w, height: h)
+            guard area.contains(box), !box.intersects(window.frame.insetBy(dx: Bar.inset, dy: Bar.inset)), !box.intersects(marked) else { return nil }
+            return (Sheet.Seat(corner: CGPoint(x: dx > 0 ? box.maxX : box.minX, y: dy > 0 ? box.minY : box.maxY), floor: area.minY, from: CGSize(width: dx, height: dy)),
+                    session.screen.clutter(CGRect(x: box.minX, y: top - box.maxY, width: w, height: h)))
+        }
+        if let here = seat(p.x - w / 2, p.y - h / 2, from: 0, 0), here.cost == 0 { return here.seat }
+        return [seat(p.x + gap, y, from: -8, 0), seat(x, p.y + gap, from: 0, 8), seat(x, p.y - gap - h, from: 0, -8), seat(p.x - gap - w, y, from: 8, 0)].compactMap { $0 }.min { $0.cost < $1.cost }?.seat
     }
-    private func clutter(_ box: CGRect, _ top: CGFloat) -> Int { session.screen.clutter(CGRect(x: box.minX, y: top - box.maxY, width: box.width, height: box.height)) }
+    // The user looks at what is behind the words, and it shows through.
+    private func hover() {
+        guard let sheet, !sheet.taps else { return }
+        sheet.dim(sheet.glass.contains(NSEvent.mouseLocation))
+    }
+    // What is on show leaves by itself: once there was time to read it, and the work or the user has gone on or its subject is no longer there.
+    private var acted = ContinuousClock.now, tidying: Task<Void, Never>?
+    private func tidy() {
+        guard tidying == nil, !previewing else { return }
+        tidying = Task {
+            defer { tidying = nil }
+            while sheet != nil || marker != nil {
+                try? await Task.sleep(for: .milliseconds(300))
+                if marker != nil, about.contains(where: session.screen.lost) { clear() }
+                if let sheet {
+                    if sheet.subject?.cells.isEmpty != false, let p = sheet.about { sheet.subject = session.screen.scrap(CGRect(x: p.x - 60, y: p.y - 40, width: 120, height: 80)) }
+                    if session.over(acted, gone: sheet.subject.map(session.screen.lost) ?? false) { session.withdraw() }
+                }
+            }
+        }
+    }
 
     @discardableResult private func yieldKey() -> Bool {
         guard window.isKeyWindow else { return true }
@@ -272,7 +270,7 @@ final class Host<V: View>: NSHostingView<V> {
         if session.busy { session.stop("Display changed") }
         session.screen.stop()
         session.syncScreen()
-        dragging = nil; spot = nil
+        dragging = nil; dismiss()
         if let area = screen?.visibleFrame { anchor = pinned(area) }
         clear(); endInk(); resize()
     }
@@ -564,6 +562,7 @@ final class Host<V: View>: NSHostingView<V> {
         takeover = NSEvent.addGlobalMonitorForEvents(matching: flags) { [weak self] event in
             guard let self, self.watchingInput else { return }
             guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Desktop.stamp else { return }
+            if event.type == .mouseMoved { self.hover() } else { self.acted = .now }
             if event.type == .scrollWheel, self.marker != nil { self.clear(); self.resize() }
             // One Esc is for the app in front. Two within a second are for Kite.
             if event.type == .keyDown, event.keyCode == 53, !event.isARepeat {
@@ -600,34 +599,48 @@ final class Host<V: View>: NSHostingView<V> {
     }
     // Kite's own pointer is a small window, so moving it draws nothing else. It rests beside the target:
     // browsers ignore a click where another window is on top. Glass in the way clears for a moment, for the same reason.
-    private lazy var pointer: Panel = {
-        let panel = Panel("Kite Hand", CGRect(x: 0, y: 0, width: 40, height: 40))
+    private lazy var pointer = mouse("Kite Hand", 40, Hand(taps: taps).frame(width: 40, height: 40, alignment: .topLeading).offset(x: -1, y: -1))
+    private lazy var ring = mouse("Kite Tap", 48, Ring(taps: rings))
+    private let taps = Taps(), rings = Taps()
+    private var place: CGPoint?
+    private func mouse(_ name: LocalizedStringResource, _ size: CGFloat, _ view: some View) -> Panel {
+        let panel = Panel(name, CGRect(x: 0, y: 0, width: size, height: size))
         panel.ignoresMouseEvents = true
         panel.level = .screenSaver
-        panel.contentView = NSHostingView(rootView: Pointer().frame(width: 40, height: 40, alignment: .topLeading).offset(x: -1, y: -1))
+        panel.contentView = NSHostingView(rootView: view)
         return panel
-    }()
-    private func hand(_ point: CGPoint?) {
-        guard let point else {
-            pointer.orderOut(nil)
-            return
-        }
-        if !pointer.isVisible {
-            pointer.setFrameOrigin(CGPoint(x: window.frame.midX, y: window.frame.midY))
-            pointer.orderFrontRegardless()
-        }
-        let top = NSScreen.screens.first?.frame.maxY ?? 0, at = CGPoint(x: point.x, y: top - point.y)
-        // Words in the way have had their time, and an empty part of the window is not needed.
-        if spoken, case .kite = session.said, glass.insetBy(dx: -Bar.inset, dy: -Bar.inset).contains(at) { session.caption = ""; words.orderOut(nil); speak() }
-        else if spoken, words.frame.contains(at) { stand() }
+    }
+    private var top: CGFloat { NSScreen.screens.first?.frame.maxY ?? 0 }
+    // Makes way where the hand is going, and tells where it sets out from. The first time it comes out of the bar.
+    private func aim(_ point: CGPoint) -> CGPoint {
+        let at = CGPoint(x: point.x, y: top - point.y)
+        ring.orderOut(nil)
+        if let sheet, !sheet.asks, sheet.glass.insetBy(dx: -8, dy: -8).contains(at) { session.withdraw() }
         if window.isVisible, window.frame.insetBy(dx: Bar.inset, dy: Bar.inset).contains(at) {
             window.orderOut(nil)
             Task { try? await Task.sleep(for: .milliseconds(400)); if !session.hidden { window.orderFrontRegardless() } }
         }
-        NSAnimationContext.runAnimationGroup {
-            $0.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
-            $0.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            pointer.animator().setFrame(CGRect(x: at.x + 1, y: at.y - 41, width: 40, height: 40), display: false)
+        if let place { return place }
+        let nest = CGPoint(x: window.frame.midX - session.shift + session.lean, y: top - window.frame.midY)
+        pointer.alphaValue = 0; hand(nest); pointer.orderFrontRegardless(); pointer.fade(1, 0.12)
+        return nest
+    }
+    private func hand(_ point: CGPoint?) {
+        place = point
+        if let point { pointer.setFrameOrigin(CGPoint(x: point.x + 1, y: top - point.y - 41)); return }
+        pointer.fade(0, 0.25) { [weak self] in if self?.place == nil { self?.pointer.orderOut(nil) } }
+    }
+    private func tap() {
+        guard let place else { return }
+        taps.count += 1
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        // The ring waits for the click to arrive, since it lies over the place.
+        Task { [count = taps.count] in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard taps.count == count, self.place == place else { return }
+            ring.setFrameOrigin(CGPoint(x: place.x - 24, y: top - place.y - 24)); ring.orderFrontRegardless(); rings.count += 1
+            try? await Task.sleep(for: .milliseconds(420))
+            if taps.count == count { ring.orderOut(nil) }
         }
     }
     func point(_ mark: Guide, on display: CGDirectDisplayID) {
@@ -639,9 +652,9 @@ final class Host<V: View>: NSHostingView<V> {
         if guides.count > 6 { guides.removeFirst() }
         let box = guides.reduce(CGRect.null) { $0.union($1.bounds) }
         marked = CGRect(x:area.minX+box.minX, y:area.maxY-box.maxY, width:box.width,height:box.height).insetBy(dx:-20,dy:-20)
-        let frame = window.frame
-        let obstruction = CGRect(x:frame.minX-area.minX,y:area.maxY-frame.maxY,width:frame.width,height:frame.height)
-        let hint = Hint(guides: guides, avoid: window.isVisible ? obstruction : .null)
+        let taken = (window.isVisible ? [window.frame.insetBy(dx: Bar.inset, dy: Bar.inset)] : []) + (sheet.map { [$0.glass] } ?? [])
+        let hint = Hint(guides: guides, taken: taken.map { CGRect(x: $0.minX - area.minX, y: area.maxY - $0.maxY, width: $0.width, height: $0.height) },
+                        nest: CGPoint(x: window.frame.midX - session.shift + session.lean - area.minX, y: area.maxY - window.frame.midY))
         if let view = marker?.contentView as? NSHostingView<Hint> {
             view.rootView = hint
         } else {
@@ -654,16 +667,15 @@ final class Host<V: View>: NSHostingView<V> {
             session.screen.marked = display
             watch()
         }
-        hideMarker?.cancel()
-        hideMarker = Task {
-            try? await session.screen.change(since: .now, after: .seconds(5), within: .seconds(30))
-            if !Task.isCancelled, session.phase != .confirm { clear(); resize() }
-        }
+        let whole = CGDisplayBounds(display)
+        about = guides.map { session.screen.scrap($0.bounds.insetBy(dx: -8, dy: -8).offsetBy(dx: whole.minX, dy: whole.minY)) }
+        tidy()
     }
     func clear() {
         if marker != nil { session.screen.marked = nil; session.syncScreen() }
-        hideMarker?.cancel(); marker?.orderOut(nil); marker = nil
-        guides = []
+        // All marks go together.
+        if let marker { marker.fade(0, 0.25) { marker.orderOut(nil) } }
+        marker = nil; guides = []; about = []
         marked = .null
         watch()
     }

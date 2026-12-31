@@ -51,7 +51,7 @@ struct PillStyle: ButtonStyle {
 
 @MainActor private var app: App? { NSApp.delegate as? App }
 
-// Drags a panel from anywhere on its glass, and takes a click there.
+// Drags the bar from anywhere on its glass, and takes a click there.
 struct Grip: NSViewRepresentable {
     var tip: String?
     var action: (() -> Void)?
@@ -318,6 +318,50 @@ private struct IconButton: View {
 
 // MARK: - Words
 
+// One thing said, on a glass of its own. The mouse goes through it, unless there is something to press or to scroll.
+@MainActor final class Sheet: ObservableObject {
+    // Where the glass stands, and the side it comes from, which is that of its subject.
+    struct Seat {
+        let corner: CGPoint, floor: CGFloat, from: CGSize
+        var rising: Bool { from.height > 0 }
+        var trailing: Bool { from.width > 0 }
+    }
+    let about: CGPoint?, asks: Bool, seat: Seat?
+    @Published private(set) var gone = false, rising = false
+    var subject: Screen.Scrap?, glass = CGRect.zero, grew: () -> Void = {}
+    private(set) var panel = Panel("Kite Words")
+    private var dimmed = false
+    var text = CGSize(width: 0, height: 20)
+    var taps: Bool { asks || text.height > Words.most }
+    // Beside its subject the glass is no wider than the words. Elsewhere it keeps its width, or they would shift while they come.
+    var width: CGFloat { seat == nil || asks || seat?.trailing == true ? Words.width : min(Words.width, text.width + Session.edge * 2) }
+    var size: CGSize { CGSize(width: width, height: Words.height(text.height, buttons: asks)) }
+
+    init(_ s: Session, _ about: CGPoint?, asks: Bool, seat: Seat?) {
+        self.about = about; self.asks = asks; self.seat = seat
+        panel.contentView = Host(rootView: Words(s: s, sheet: self, grace: s.grace))
+        (panel.contentView as? Host<Words>)?.sizingOptions = []
+        panel.ignoresMouseEvents = !asks; panel.becomesKeyOnlyIfNeeded = true; panel.alphaValue = 0
+    }
+    // A window that grew with every line would shake what is written on its glass, so it has room for the longest words from the start.
+    func show(rising: Bool) {
+        if self.rising != rising { self.rising = rising }
+        let h = previewing ? glass.height : Words.height(Words.most, buttons: true), w = previewing ? glass.width : Words.width
+        let frame = CGRect(x: glass.minX, y: rising ? glass.minY : glass.maxY - h, width: w, height: h).insetBy(dx: -Bar.inset, dy: -Bar.inset)
+        // Told later that it takes the mouse, a window would also take it where it is empty.
+        if panel.ignoresMouseEvents == taps {
+            let old = panel, view = old.contentView
+            panel = Panel("Kite Words"); panel.ignoresMouseEvents = !taps; panel.becomesKeyOnlyIfNeeded = true
+            old.contentView = nil; panel.contentView = view; panel.setFrame(frame, display: true); panel.orderFrontRegardless(); old.orderOut(nil)
+        }
+        if frame != panel.frame { panel.setFrame(frame, display: true) }
+        guard !previewing else { panel.alphaValue = 1; return }
+        if !panel.isVisible { panel.orderFrontRegardless(); panel.fade(1, 0.16) }
+    }
+    func dim(_ on: Bool) { if on != dimmed { dimmed = on; panel.fade(on ? 0.12 : 1, 0.15) } }
+    func leave() { gone = true; panel.fade(0, 0.16) { [panel] in panel.orderOut(nil); panel.contentView = nil } }
+}
+
 // Words come in bursts. All that has come is laid out at once and stays where it is, and the ink runs after it: the last few letters are still settling.
 private struct Quill: TextRenderer {
     var shown: Double
@@ -335,12 +379,14 @@ private struct Quill: TextRenderer {
     }
 }
 
-// What is said, the user's words and Kite's, on a sheet of its own. It stands under the bar, or beside what it is about.
+// What is said, the user's words and Kite's.
 struct Words: View {
     @ObservedObject var s: Session
+    @ObservedObject var sheet: Sheet
     @ObservedObject var grace: Meter
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var tall: CGFloat = 20
+    @State private var tall: CGFloat = 20, broad: CGFloat?
+    @State private var risen = false
     @State private var hidden: Edge.Set = []
     @State private var shown = 0.0
     // The last words stay on the glass while it fades.
@@ -356,7 +402,7 @@ struct Words: View {
     @ViewBuilder private func text(_ said: Session.Said) -> some View {
         switch said {
         case .user(let words): Text(words).foregroundStyle(.secondary)
-        case .kite(let words): Text(words).contentTransition(.identity).textRenderer(Quill(shown: shown)).textSelection(.enabled)
+        case .kite(let words): Text(words).contentTransition(.identity).textRenderer(Quill(shown: shown))
         case .question(_, let reply):
             let (act, rest) = s.question
             VStack(alignment: .leading, spacing: 6) {
@@ -367,18 +413,20 @@ struct Words: View {
         }
     }
     var body: some View {
-        let said = s.said ?? last, limit = Self.height(tall, buttons: false) - 32
+        let said = sheet.gone ? last : s.said ?? last, limit = Self.height(tall, buttons: false) - 32
         let asking = if case .question = said { true } else { false }
         let heard = if case .user = said { true } else { false }
         VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 0) {
-                ScrollView {
-                    text(said).font(.entry).lineSpacing(4).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                        .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { height in
-                            withAnimation(reduced || height < tall ? nil : .smooth(duration: 0.2)) { tall = height }
-                            s.tall = height; s.layout()
-                        }
-                }
+            ScrollView {
+                text(said).font(.entry).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGSize.self) { CGSize(width: ceil($0.size.width), height: ceil($0.size.height)) } action: { size in
+                        guard !sheet.gone else { return }
+                        sheet.text = size
+                        withAnimation(reduced || broad == nil || size.height < tall ? nil : .smooth(duration: 0.2)) { tall = size.height; broad = sheet.width }
+                        sheet.grew()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
                 .defaultScrollAnchor(heard ? .bottom : .top)
                 // With a mouse attached the system keeps a bar on show, and takes its width from the text.
                 .scrollIndicators(.never).scrollBounceBehavior(.basedOnSize).frame(height: limit)
@@ -397,9 +445,7 @@ struct Words: View {
                         LinearGradient(colors: [.black, hidden.contains(.bottom) ? .clear : .black], startPoint: .top, endPoint: .bottom).frame(height: min(24, limit / 2))
                     }
                 }
-                if !heard && !asking { IconButton(symbol: "xmark", name: "Close") { s.closeResult() }.padding(.top, -5).padding(.leading, 6) }
-            }
-            .padding(.vertical, 16).padding(.leading, Session.edge).padding(.trailing, heard || asking ? Session.edge : 10)
+                .padding(.vertical, 16).padding(.horizontal, Session.edge)
             if asking {
                 HStack(spacing: 8) {
                     Button("Cancel") { s.stop("Canceled") }.buttonStyle(PillStyle())
@@ -415,13 +461,14 @@ struct Words: View {
                 Button(remedy.title) { app?.recover() }.buttonStyle(PillStyle()).padding(.horizontal, 12).padding(.bottom, 12)
             }
         }
-        .frame(width: Self.width)
-        .background(Grip())
+        .frame(width: Self.width).frame(width: broad ?? sheet.width, alignment: .leading)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .modifier(Chrome(radius: 22))
+        .offset(risen || reduced || previewing ? .zero : sheet.seat?.from ?? CGSize(width: 0, height: sheet.rising ? 8 : -8))
         .padding(Bar.inset)
-        .frame(maxHeight: .infinity, alignment: s.rising ? .bottom : .top)
-        .onChange(of: s.said, initial: true) { _, now in if let now { last = now } }
-        .onChange(of: s.caption, initial: true) { old, new in if !new.isEmpty { write(old, new) } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: sheet.rising ? .bottomLeading : .topLeading)
+        .onAppear { withAnimation(.smooth(duration: 0.3)) { risen = true } }
+        .onChange(of: s.said, initial: true) { _, now in if let now, !sheet.gone { last = now } }
+        .onChange(of: s.caption, initial: true) { old, new in if !new.isEmpty, !sheet.gone { write(old, new) } }
     }
 }

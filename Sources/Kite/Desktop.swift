@@ -38,7 +38,22 @@ struct Shot {
 
 @MainActor enum Desktop {
     nonisolated static let stamp: Int64 = 0x4B495445
-    static var passThrough: (Bool) -> Void = { _ in }, showHand: (CGPoint?) -> Void = { _ in }
+    static var passThrough: (Bool) -> Void = { _ in }
+    // Kite's own pointer: where it sets out from on its way to a place, where it is, and that it presses.
+    static var aim: (CGPoint) -> CGPoint = { $0 }, showHand: (CGPoint?) -> Void = { _ in }, tap: () -> Void = {}
+    // Takes the pointer there, and with it what it carries.
+    static func fly(_ to: CGPoint, least: Double = 0, each: (CGPoint) throws -> Void = { _ in }) async throws {
+        let way = Flight(aim(to), to, least: least), start = ContinuousClock.now
+        var gone = least == 0 && NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? way.time : 0
+        while true {
+            let p = way.at(gone); showHand(p); try each(p)
+            guard gone < way.time else { return }
+            try await Task.sleep(for: .milliseconds(8), tolerance: .zero)
+            gone = start.duration(to: .now) / .seconds(1)
+        }
+    }
+    // What the hands or a mark were last at, for words that name no place.
+    static var last: CGPoint?
     // Kite's own field has the keyboard. The app Kite works in still knows where its cursor is.
     static var writing: () -> Bool = { false }
 
@@ -50,7 +65,7 @@ struct Shot {
     static let moved = "The user did something themselves, so this step and the rest were not done. Go on from the new screen"
     // The app in front in the last picture. Someone else may have come to the front since, and keys go wherever that is.
     static var seen: pid_t?
-    static func reset() { strayed = false; target = nil; seen = nil; touched = nil; doubted = nil; cutting = false }
+    static func reset() { last = nil; strayed = false; target = nil; seen = nil; touched = nil; doubted = nil; cutting = false }
     private static func app() -> NSRunningApplication? {
         if !strayed || target?.isTerminated != false { target = NSWorkspace.shared.frontmostApplication; strayed = false }
         return target
@@ -575,6 +590,7 @@ struct Shot {
             if a.verb == .key, let (key, flags) = shortcut(a.text), flags.contains(.maskCommand), [48, 49, 4, 12, 31, 125].contains(key) { seen = nil }
         }
         if a.verb == .open {
+            last = nil
             // The user asked for it, so it comes to the front, but not between two keystrokes.
             let work = { strayed = false; return try await open(a.text) ? nil : "Not found: \(a.text)" }
             return strayed ? try await borrow(giveBack: false, work) : try await work()
@@ -633,6 +649,9 @@ struct Shot {
         if other == "" { return "No “\(a.text)” there" }
         if let other, a != doubted { doubted = a; return "That is “\(other)”. If you mean it, write it again" }
         doubted = nil
+        let place = point
+        // The pointer is on its way while the place is looked at once more.
+        async let landed: Void = fly(place)
         let (id, fresh) = try await screen.image(CGFloat(shot.image.width))
         // What this burst has touched looks different because of it.
         guard id == shot.display, CGDisplayBounds(id) == shot.bounds,
@@ -640,8 +659,8 @@ struct Shot {
         else { return "That place has changed" }
         used.append(point); turn += 1
         let before = spot(point)
-        showHand(point)
-        try await Task.sleep(for: .milliseconds(110))
+        try await landed
+        last = a.verb == .scroll ? nil : point
         guard touched == nil else { return moved }
         guard let spot = spot(point), spot.window == before?.window else { return "That place has changed" }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -657,6 +676,7 @@ struct Shot {
         return reason
     }
     private static func deliver(_ a: Action, _ spot: Spot, _ point: CGPoint, _ shot: Shot) async throws -> String? {
+        if a.verb != .scroll && a.verb != .move { tap() }
         if a.verb == .click, press(spot.element) { return nil }
         // Files and cards are dragged by the system itself, which follows the real pointer.
         if a.verb == .drag || post == nil || locate == nil {

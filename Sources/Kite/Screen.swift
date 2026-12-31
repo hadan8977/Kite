@@ -113,15 +113,25 @@ import KiteCore
         }
     }
 
-    // How much there is to see in a part of the screen, 0 for a blank one.
-    func clutter(_ box: CGRect) -> Int {
+    // The cells of the small grey copy that a part of the screen covers.
+    private func cells(_ box: CGRect) -> (xs: ClosedRange<Int>, ys: ClosedRange<Int>)? {
         let whole = CGDisplayBounds(display), width = 192, height = 112
-        guard grid.count == width * height, whole.contains(box) else { return 0 }
+        guard grid.count == width * height, whole.contains(CGPoint(x: box.midX, y: box.midY)) else { return nil }
         func cell(_ value: CGFloat, _ size: CGFloat, _ count: Int) -> Int { min(count - 2, max(0, Int(value / size * CGFloat(count)))) }
-        let xs = cell(box.minX - whole.minX, whole.width, width)...cell(box.maxX - whole.minX, whole.width, width)
-        let ys = cell(box.minY - whole.minY, whole.height, height)...cell(box.maxY - whole.minY, whole.height, height)
-        let sum = ys.reduce(0) { sum, y in xs.reduce(sum) { let i = y * width + $1; return $0 + abs(Int(grid[i]) - Int(grid[i + 1])) + abs(Int(grid[i]) - Int(grid[i + width])) } }
-        return sum / (xs.count * ys.count)
+        return (cell(box.minX - whole.minX, whole.width, width)...cell(box.maxX - whole.minX, whole.width, width), cell(box.minY - whole.minY, whole.height, height)...cell(box.maxY - whole.minY, whole.height, height))
+    }
+    // How much there is to see in it, 0 for a blank one.
+    func clutter(_ box: CGRect) -> Int {
+        guard let (xs, ys) = cells(box) else { return 1 }
+        return ys.reduce(0) { sum, y in xs.reduce(sum) { let i = y * 192 + $1; return $0 + max(0, abs(Int(grid[i]) - Int(grid[i + 1])) - 2) + max(0, abs(Int(grid[i]) - Int(grid[i + 192])) - 2) } }
+    }
+    // What a part of the screen looked like, to tell later whether that has gone.
+    struct Scrap { let box: CGRect, cells: [UInt8], since = ContinuousClock.now }
+    func scrap(_ box: CGRect) -> Scrap { Scrap(box: box, cells: cells(box).map { xs, ys in ys.flatMap { y in xs.map { grid[y * 192 + $0] } } } ?? []) }
+    func lost(_ scrap: Scrap) -> Bool {
+        let now = self.scrap(scrap.box).cells
+        guard !now.isEmpty, now.count == scrap.cells.count, scrap.since.duration(to: .now) > .seconds(2) else { return false }
+        return zip(now, scrap.cells).count { abs(Int($0) - Int($1)) > 12 } * 8 > now.count
     }
 
     func settle(_ least: Duration, most: Duration) async throws {

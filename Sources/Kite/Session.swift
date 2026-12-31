@@ -64,22 +64,20 @@ import os
     // What Kite is at, on show while the user types. Once there it stays until the field closes, so nothing moves under their hands.
     @Published private(set) var banner = false
     @Published var flipped = false
-    @Published var rising = false
     @Published var shift: CGFloat = 0; @Published var lean: CGFloat = 0
     // What Kite says. The sheet keeps the last words while it fades.
     @Published var caption = "" {
         didSet {
             guard caption != oldValue else { return }
-            told = .now; leaving?.cancel(); leaving = nil
+            told = .now; passed = false
             if caption.isEmpty { about = nil }
         }
     }
-    private var told = ContinuousClock.now
+    private var told = ContinuousClock.now, passed = false
     @Published var transcript = ""
     let meter = Meter(), voice = Meter(), grace = Meter()
-    // The place on the screen the words are about, and how tall they are.
+    // The place on the screen the words are about.
     private(set) var about: CGPoint?
-    var tall: CGFloat = 20
     @Published var draft = "" { didSet { typed = .now } }
     private var typed = ContinuousClock.now
     @Published var pending = ""
@@ -234,6 +232,18 @@ Looking for something or comparing versions, open every candidate and judge by i
         if phase == .failed { phase = .idle; if !draft.isEmpty { compact = false } }
         caption = ""; recovery = nil; clearMarker(); layout()
     }
+    // How long it takes to read, in seconds. Chinese goes at about seven characters a second, letters at more than twenty.
+    private static func reading(_ text: String) -> Double { text.reduce(0) { $0 + ($1.unicodeScalars.first!.value > 0x2E7F ? 0.15 : 0.045) } }
+    // Whether what is on show has had its time. A remark leaves as the work goes on, an answer once the user does, and either when its subject is gone.
+    func over(_ acted: ContinuousClock.Instant, gone: Bool) -> Bool {
+        guard reader == nil, !asking, phase != .hearing else { return false }
+        let read = Self.reading(caption), late = told + .seconds(max(8, 1.5 + 2 * read))
+        return .now > told + .seconds(1.5 + read) && (passed && working || gone) || acted > late
+    }
+    func withdraw() {
+        if phase == .failed { phase = .idle; recovery = nil }
+        caption = ""; layout()
+    }
     // What the user can do about a failure. Words still in the field are only worth a button when it is closed.
     var remedy: Remedy? { phase != .failed || recovery == .edit && !(compact && hasDraft) ? nil : recovery }
 
@@ -380,7 +390,14 @@ Looking for something or comparing versions, open every candidate and judge by i
         let line = line.replacing(#/\*\*|^#+ /#, with: ""), first = reply.isEmpty, text = first ? line : reply + "\n" + line
         guard !line.isEmpty else { return }
         // As long as it only says again what is on show, nothing moves.
-        if !caption.hasPrefix(text) { if first { about = place }; caption = text; layout() }
+        if !caption.hasPrefix(text) {
+            // Said without a place, it belongs to what the hands were last at. About the same thing, the words stay where they are.
+            if first {
+                let next = place ?? Desktop.last
+                if let about, let next, hypot(about.x - next.x, about.y - next.y) < 80 {} else { about = next }
+            }
+            caption = text; layout()
+        }
         guard whole else { return }
         reply = text
         // Said is said: a checked answer may come again word for word, and so may a question while waiting for the reply.
@@ -396,19 +413,10 @@ Looking for something or comparing versions, open every candidate and judge by i
         if caption != reply { caption = reply; layout() }
         result = reply; reply = ""
     }
-    // Once the hands go on, what was said before is out of date. It stays long enough to be read, and leaves.
-    private var leaving: Task<Void, Never>?
+    // Once the hands go on, what was said before is out of date, and the next line starts afresh.
     private func outdate() {
-        // The next line starts afresh.
         if !reply.isEmpty { result = reply; reply = "" }
-        guard !caption.isEmpty, leaving == nil else { return }
-        leaving = Task { [due = told + .milliseconds(1500 + 90 * caption.count)] in
-            try? await Task.sleep(until: due, clock: .continuous)
-            while reader != nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
-            if Task.isCancelled { return }
-            leaving = nil
-            if working { caption = ""; layout() }
-        }
+        passed = true
     }
     // Between two quick steps the last one stays on show. Only a longer thought is called one.
     private var lull: Task<Void, Never>?
@@ -1113,7 +1121,12 @@ Only act knows how the work stands: never say that something is done, found or b
                     guard try await consent(a.text, to: Action.kinds(Self.parts(a.text).act), whole: Action.kinds(a.text)) else { later(line); return }
                     granted = a.text; r.results.append(Self.agreed)
                 case _ where a.verb.marks:
-                    if let shot, let guide = Guide(a, shot) { showMarker(guide, shot.display); steps.append((String(localized: "Marking \(a.text)"), nil)) }
+                    if let shot, let guide = Guide(a, shot) {
+                        // The marks of one turn belong together.
+                        if !r.actions.dropLast().contains(where: \.verb.marks) { clearMarker() }
+                        Desktop.last = shot.place(a.at[0], a.at[1])
+                        showMarker(guide, shot.display); steps.append((String(localized: "Marking \(a.text)"), nil))
+                    }
                     else { r.results.append("The screen cannot be seen") }
                 case _ where settings.guideOnly: r.results.append("Guidance only, not carried out")
                 case .run where Command.rearranges(a.text):

@@ -26,42 +26,58 @@ struct Guide: Identifiable {
     // Kite's own hand: its pen and its pointer.
     static let ink = KiteMark.blue
     static let halo = Color.white.opacity(0.85)
-    static let pen: [(Color, CGFloat)] = [(halo, 5), (ink, 2.6)]
-    func path(pad: CGFloat = 0) -> Path {
-        let start = from, end = to
-        var path = Path()
-        let box = CGRect(x: min(start.x,end.x), y: min(start.y,end.y), width: abs(end.x-start.x), height: abs(end.y-start.y))
-            .insetBy(dx: -pad, dy: -pad)
+    static let nib: CGFloat = 3
+    // The strokes it takes, one after the other.
+    func strokes(pad: CGFloat = 0) -> [[Pen.Dot]] {
+        let box = bounds.insetBy(dx: -pad, dy: -pad)
+        func curve(_ a: CGPoint, _ c: CGPoint, _ b: CGPoint) -> [CGPoint] {
+            (0...40).map { let t = CGFloat($0) / 40, u = 1 - t; return CGPoint(x: u*u*a.x + 2*u*t*c.x + t*t*b.x, y: u*u*a.y + 2*u*t*c.y + t*t*b.y) }
+        }
+        var lines: [[CGPoint]]
         switch style {
         case .ring:
             // One pen loop from the upper left that passes its own start and drifts outward.
             let a = box.width/2, b = box.height/2, drift = min(6, min(a,b)*0.12)
-            for i in 0...120 {
-                let t = CGFloat(i)/120, angle = -2.35 + t*6.95, late = max(0, (t-0.6)/0.4)
-                let out = drift*late*late
-                let p = CGPoint(x: box.midX + (a+out)*cos(angle), y: box.midY + (b+out)*sin(angle))
-                if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
-            }
+            lines = [(0...120).map { i in
+                let t = CGFloat(i)/120, angle = -2.35 + t*6.95, late = max(0, (t-0.6)/0.4), out = drift*late*late
+                return CGPoint(x: box.midX + (a+out)*cos(angle), y: box.midY + (b+out)*sin(angle))
+            }]
         case .box:
-            let radius = min(10, min(box.width,box.height)*0.26)
-            path.addRoundedRect(in: box, cornerSize: CGSize(width: radius, height: radius), style: .continuous)
+            // Round the corners once, and a little past the start.
+            let r = min(10, min(box.width,box.height)*0.26)
+            let corners = [(box.maxX-r, box.minY+r, -90.0), (box.maxX-r, box.maxY-r, 0), (box.minX+r, box.maxY-r, 90), (box.minX+r, box.minY+r, 180)]
+            let round = corners.flatMap { x, y, start in (0...6).map { i in
+                let angle = (start + Double(i) * 15) * .pi / 180
+                return CGPoint(x: x + r*cos(angle), y: y + r*sin(angle))
+            } }
+            lines = [[CGPoint(x: box.minX+r, y: box.minY)] + round + [CGPoint(x: min(box.minX+r+18, box.maxX-r), y: box.minY)]]
         case .underline:
-            path.move(to: CGPoint(x: box.minX, y: box.maxY))
-            path.addQuadCurve(to: CGPoint(x: box.maxX, y: box.maxY),
-                              control: CGPoint(x: box.midX, y: box.maxY + min(8, box.width*0.08 + 1.5)))
+            lines = [curve(CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.midX, y: box.maxY + min(8, box.width*0.08 + 1.5)), CGPoint(x: box.maxX, y: box.maxY))]
         case .arrow:
-            let dx = end.x-start.x, dy = end.y-start.y, length = max(1, hypot(dx,dy))
-            let bow = min(34, length*0.18)/length
-            let bend = CGPoint(x: (start.x+end.x)/2 + dy*bow, y: (start.y+end.y)/2 - dx*bow)
-            let angle = atan2(end.y-bend.y, end.x-bend.x), head = min(13, length*0.4)
-            path.move(to: start); path.addQuadCurve(to: end, control: bend)
-            path.move(to: CGPoint(x: end.x - head*cos(angle-0.55), y: end.y - head*sin(angle-0.55)))
-            path.addLine(to: end)
-            path.addLine(to: CGPoint(x: end.x - head*cos(angle+0.55), y: end.y - head*sin(angle+0.55)))
-        default: break
+            // The shaft first, then the head from its tip.
+            let dx = to.x-from.x, dy = to.y-from.y, length = max(1, hypot(dx,dy)), bow = min(34, length*0.18)/length
+            let bend = CGPoint(x: (from.x+to.x)/2 + dy*bow, y: (from.y+to.y)/2 - dx*bow), angle = atan2(to.y-bend.y, to.x-bend.x), head = min(13, length*0.4)
+            lines = [curve(from, bend, to)] + [-0.55, 0.55].map { [to, CGPoint(x: to.x - head*cos(angle+$0), y: to.y - head*sin(angle+$0))] }
+        default: lines = []
         }
-        return path
+        return lines.map { Pen.taper(Pen.spread($0, step: 2).map { Pen.Dot($0, Self.nib) }) }
     }
+}
+
+// Strokes as far as the pen has come.
+struct Nib: Shape {
+    let strokes: [[Pen.Dot]]
+    var shown = 1.0
+    var animatableData: Double { get { shown } set { shown = newValue } }
+    func path(in _: CGRect) -> Path {
+        var left = Int((shown * Double(strokes.reduce(0) { $0 + $1.count })).rounded())
+        return strokes.reduce(into: Path()) { path, dots in
+            path.addPath(Path(Pen.outline(dots.prefix(max(0, left))))); left -= dots.count
+        }
+    }
+    // On any background: the ink, with a light edge around it.
+    static let edge = StrokeStyle(lineWidth: 2.4, lineJoin: .round)
+    var inked: some View { stroke(Guide.halo, style: Self.edge).overlay { fill(Guide.ink) } }
 }
 
 struct Pointer: View {
@@ -80,9 +96,28 @@ struct Pointer: View {
     }
 }
 
+// What Kite's own pointer does when it presses, and what comes of it.
+final class Taps: ObservableObject { @Published var count = 0 }
+struct Hand: View {
+    @ObservedObject var taps: Taps
+    var body: some View {
+        Pointer().phaseAnimator([1, 0.8], trigger: taps.count) { $0.scaleEffect($1, anchor: UnitPoint(x: 1/7, y: 1/7)) } animation: { $0 < 1 ? .easeOut(duration: 0.06) : .spring(duration: 0.25, bounce: 0.3) }
+    }
+}
+struct Ring: View {
+    @ObservedObject var taps: Taps
+    var body: some View {
+        Circle().strokeBorder(Guide.ink, lineWidth: 2.5).keyframeAnimator(initialValue: 1.0, trigger: taps.count) { $0.scaleEffect(0.25 + 0.75 * $1).opacity(1 - $1) } keyframes: { _ in
+            MoveKeyframe(0)
+            LinearKeyframe(1, duration: 0.38, timingCurve: .easeOut)
+        }
+    }
+}
+
 struct Hint: View {
     let guides: [Guide]
-    var avoid = CGRect.null
+    // Where the bar and the words stand, and where the pointer comes from.
+    var taken = [CGRect](), nest: CGPoint?
     private func anchors(_ size: CGSize) -> [CGPoint] {
         let area = CGRect(origin: .zero, size: size)
         var labels = [CGRect]()
@@ -104,7 +139,7 @@ struct Hint: View {
                 let b = box(p)
                 return area.contains(b) && !labels.contains(where: { $0.intersects(b) })
             }
-            let clear = free.filter { !box($0).intersects(avoid) }
+            let clear = free.filter { p in !taken.contains { $0.intersects(box(p)) } }
             let p = clear.first { p in !targets.contains { $0.intersects(box(p)) } }
                 ?? clear.first ?? free.first ?? CGPoint(x:x,y:y)
             labels.append(box(p))
@@ -115,44 +150,47 @@ struct Hint: View {
         GeometryReader { geo in
             let labels = anchors(geo.size)
             ForEach(Array(guides.enumerated()), id: \.element.id) { index, guide in
-                Stroke(guide: guide, label: labels[index], origin: avoid.intersects(CGRect(origin: .zero, size: geo.size)) ? CGPoint(x: avoid.midX, y: avoid.midY) : nil)
+                Stroke(guide: guide, label: labels[index], nest: nest)
             }
         }
     }
 }
 
+// Along the way of a hand.
+private struct Along: ViewModifier, Animatable {
+    let way: Flight
+    var gone: Double
+    var animatableData: Double { get { gone } set { gone = newValue } }
+    func body(content: Content) -> some View { content.position(way.at(gone)).opacity(min(1, gone / 0.1)) }
+}
+
 private struct Stroke: View {
-    let guide: Guide
+    let guide: Guide, strokes: [[Pen.Dot]]
     let label: CGPoint
-    let origin: CGPoint?
+    let nest: CGPoint?
     @State private var landed = false
     @Environment(\.accessibilityReduceMotion) var reduced
+    init(guide: Guide, label: CGPoint, nest: CGPoint?) { self.guide = guide; self.label = label; self.nest = nest; strokes = guide.strokes(pad: 5) }
     var body: some View {
         GeometryReader { geo in
-            let p = guide.from
-            if guide.style == .point {
-                let flip: CGFloat = p.x + 30 > geo.size.width ? -1 : 1, up: CGFloat = p.y + 30 > geo.size.height ? -1 : 1
-                let start = origin ?? CGPoint(x: p.x + 24, y: p.y + 20)
-                Pointer().scaleEffect(x: flip, y: up)
-                    .position(landed || reduced ? CGPoint(x: p.x + 10 * flip, y: p.y + 10 * up) : start)
-                    .opacity(landed || reduced ? 1 : 0)
-            } else {
-                let line = guide.path(pad: 5).trim(from: 0, to: landed || reduced ? 1 : 0)
-                line.stroke(Guide.halo, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                line.stroke(Guide.ink, style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
+            let p = guide.from, on = landed || reduced || previewing
+            let flip: CGFloat = p.x + 30 > geo.size.width ? -1 : 1, up: CGFloat = p.y + 30 > geo.size.height ? -1 : 1
+            let way = Flight(nest ?? CGPoint(x: p.x + 40, y: p.y + 32), CGPoint(x: p.x + 10 * flip, y: p.y + 10 * up), least: 0.3)
+            // A pen draws at one speed, whatever it draws.
+            let time = guide.style == .point ? way.time : min(0.7, max(0.2, Double(strokes.reduce(0) { $0 + $1.count }) * 2 / 1300))
+            Group {
+                if guide.style == .point { Pointer().scaleEffect(x: flip, y: up).modifier(Along(way: way, gone: on ? time : 0)).animation(reduced ? nil : .linear(duration: time), value: on) }
+                else { Nib(strokes: strokes, shown: on ? 1 : 0).inked.animation(reduced ? nil : .timingCurve(0.3, 0.1, 0.5, 1, duration: time), value: on) }
             }
             if !guide.text.isEmpty {
                 Text(guide.text).font(.label)
                     .lineLimit(2).multilineTextAlignment(.center).frame(maxWidth: 164).fixedSize(horizontal: true, vertical: true)
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .modifier(Chrome(radius: 16)).position(label)
-                    .opacity(landed || reduced ? 1 : 0)
+                    .opacity(on ? 1 : 0).offset(y: on ? 0 : label.y > guide.bounds.midY ? -6 : 6)
+                    .animation(reduced ? nil : .smooth(duration: 0.22).delay(time * 0.8), value: on)
             }
-        }.onAppear {
-            // The pointer flies out of the glass and settles on its target.
-            let flight: Animation = guide.style == .point ? .spring(duration: 0.46, bounce: 0.12) : .easeOut(duration: 0.36)
-            withAnimation(reduced ? nil : flight) { landed = true }
-        }
+        }.onAppear { landed = true }
     }
 }
 
@@ -179,14 +217,13 @@ private struct Stroke: View {
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         context.translateBy(x: 0, y: CGFloat(image.height))
         context.scaleBy(x: CGFloat(image.width) / size.width, y: -CGFloat(image.height) / size.height)
-        context.setLineCap(.round); context.setLineJoin(.round)
+        context.setLineJoin(.round); context.setLineWidth(Nib.edge.lineWidth)
+        context.setStrokeColor(NSColor(Guide.halo).cgColor); context.setFillColor(NSColor(Guide.ink).cgColor)
         var boxes = [String]()
         for path in paths {
             let line = path.offsetBy(dx: offset.x, dy: offset.y).cgPath
-            for (color, width) in Guide.pen {
-                context.addPath(line); context.setStrokeColor(NSColor(color).cgColor)
-                context.setLineWidth(width); context.strokePath()
-            }
+            context.addPath(line); context.strokePath()
+            context.addPath(line); context.fillPath()
             let box = line.boundingBoxOfPath
             let values = [box.minX / size.width, box.minY / size.height, box.maxX / size.width, box.maxY / size.height]
             boxes.append(values.map { String(Int((min(1, max(0, $0)) * 1000).rounded())) }.joined(separator: " "))
@@ -201,13 +238,30 @@ struct Ink: View {
     @State var toolsAtTop: Bool
     var done: () -> Void
     @State private var tool: Mark?
-    @State private var last: CGPoint?
+    // The user's own line, as steady as a hand would like it to be, and the moment of its last dot.
+    @State private var line = [Pen.Dot]()
+    @State private var last = Date.now
     @State private var height: CGFloat = 0
     private var gap: CGFloat {
         let bar = drawing.bar
         guard height > 0, !bar.isNull else { return 0 }
         if toolsAtTop { return bar.maxY > height - 60 ? height - bar.minY : 0 }
         return bar.minY < 60 ? bar.maxY : 0
+    }
+    // A dot follows the hand at a short distance, which takes out the tremor. A quick hand leaves a thinner line.
+    private func write(_ p: CGPoint, _ time: Date, from start: CGPoint) {
+        guard let a = line.last else { line = [Pen.Dot(start, Guide.nib)]; last = time; return }
+        let next = CGPoint(x: a.at.x + (p.x - a.at.x) * 0.6, y: a.at.y + (p.y - a.at.y) * 0.6), far = hypot(next.x - a.at.x, next.y - a.at.y)
+        guard far > 0.5 else { return }
+        let speed = far / max(0.004, time.timeIntervalSince(last)), width = Guide.nib * (1.3 - 0.6 * min(1, speed / 1400)), steps = max(1, Int(far / 3))
+        let before = line.count > 1 ? line[line.count - 2].at : a.at
+        last = time
+        // Between two dots the line keeps the direction it had.
+        let c = CGPoint(x: a.at.x + (a.at.x - before.x) * 0.25, y: a.at.y + (a.at.y - before.y) * 0.25)
+        for i in 1...steps {
+            let t = CGFloat(i) / CGFloat(steps), u = 1 - t
+            line.append(Pen.Dot(CGPoint(x: u*u*a.at.x + 2*u*t*c.x + t*t*next.x, y: u*u*a.at.y + 2*u*t*c.y + t*t*next.y), a.width + (a.width * 0.7 + width * 0.3 - a.width) * t))
+        }
     }
     // Each button shows the stroke it draws.
     let brushes = [
@@ -220,34 +274,25 @@ struct Ink: View {
         ZStack(alignment: toolsAtTop ? .top : .bottom) {
             Canvas { context, _ in
                 for path in paths {
-                    for (color, width) in Guide.pen {
-                        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
-                    }
+                    context.stroke(path, with: .color(Guide.halo), style: Nib.edge)
+                    context.fill(path, with: .color(Guide.ink))
                 }
             }
             .background(Color.black.opacity(0.01)).contentShape(Rectangle())
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .gesture(DragGesture(minimumDistance: 2).onChanged {
                 let p = $0.location
-                if let tool {
-                    drawing.stroke = Guide($0.startLocation, p, tool, "").path()
-                } else {
-                    var path = drawing.stroke ?? Path()
-                    let a = last ?? $0.startLocation
-                    if last == nil { path.move(to: a) }
-                    path.addQuadCurve(to: CGPoint(x: (a.x+p.x)/2, y: (a.y+p.y)/2), control: a)
-                    last = p
-                    drawing.stroke = path
-                }
+                if let tool { drawing.stroke = Nib(strokes: Guide($0.startLocation, p, tool, "").strokes()).path(in: .null) }
+                else { write(p, $0.time, from: $0.startLocation); drawing.stroke = Path(Pen.outline(Pen.taper(line, lifted: false))) }
                 // The tools step out of the way of the pen.
                 let edge = toolsAtTop ? $0.location.y : height - $0.location.y
                 if edge < 74 + gap { withAnimation(.spring(duration: 0.3)) { toolsAtTop.toggle() } }
             }.onEnded {
-                if var stroke = drawing.stroke {
-                    if tool == nil { stroke.addLine(to: $0.location) }
-                    drawing.marks.append(stroke)
+                if let stroke = drawing.stroke {
+                    if tool == nil { line.append(Pen.Dot($0.location, line.last?.width ?? Guide.nib)) }
+                    drawing.marks.append(tool == nil ? Path(Pen.outline(Pen.taper(line))) : stroke)
                 }
-                drawing.stroke = nil; last = nil
+                drawing.stroke = nil; line = []
             })
             HStack(spacing: 2) {
                 Button { tool = nil } label: {
@@ -257,9 +302,7 @@ struct Ink: View {
                 .accessibilityLabel("Pen").help("Pen").accessibilityAddTraits(tool == nil ? .isSelected : [])
                 ForEach(brushes, id: \.style) { brush in
                     Button { tool = brush.style } label: {
-                        brush.path().stroke(brush.style == tool ? Guide.ink : Color.primary,
-                                            style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                            .frame(width: 18, height: 18)
+                        Nib(strokes: brush.strokes().map { $0.map { Pen.Dot($0.at, 1.8) } }).fill(brush.style == tool ? Guide.ink : Color.primary).frame(width: 18, height: 18)
                     }
                         .background(Color.primary.opacity(brush.style == tool ? 0.1 : 0), in: Circle())
                         .accessibilityLabel(brush.text).help(brush.text)
