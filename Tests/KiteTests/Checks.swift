@@ -107,8 +107,6 @@ import KiteCore
         check(Action.asked(["旧备份删了吧", "签字版留着，别的删"]) == delete && Action.asked(["付款"]).isEmpty && Action.asked(["先别发", "好，发吧"]) == send)
         check(Action.asked(["Email Alice the file"]) == send && Action.asked(["Draft an email to Alice"]).isEmpty && Action.asked(["起草一封回复给他"]).isEmpty)
         check(Action.asked(["解释一下“删除”这个词"]).isEmpty)
-        check(["> drag 921 646 760 360 sun", "> click (12, 30) 12月29日", "> say @430 610 Done", "> scroll 500 400 down 0.5", "> wait 5 for it", "> key cmd+1"].map(Action.placeless)
-            == ["> drag sun", "> click (12, 30) 12月29日", "> say Done", "> scroll down 0.5", "> wait 5 for it", "> key cmd+1"])
         // A payment in the small print, a permanent deletion and the Trash are never taken as read. A message that mentions money is still a message.
         for text in ["Submit order? You will pay $50.", "清倒废纸篓", "Empty Trash", "立即删除", "Delete Immediately", "提交订单"] { check(!Action.kinds(text).isDisjoint(with: Action.grave)) }
         check(Action.kinds("发送“我付过款了”给王总？") == send && Action.weighty("清倒废纸篓") && Action.weighty("Empty Trash") && Action.weighty("Place Order"))

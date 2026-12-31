@@ -16,10 +16,6 @@ public struct Action: Equatable, Sendable {
     public var at: [Double], text: String
     public init(verb: Verb, at: [Double] = [], text: String = "") { self.verb = verb; self.at = at; self.text = text }
 
-    // A line without its place, which is worth nothing once the screen has moved on. Read again, a wrong one is only taken for right.
-    public static func placeless(_ line: String) -> String {
-        line.replacing(#/^(\s*[>＞]\s*[a-z]+)\s+@?\d[\d.]*[\s,，]+\d[\d.]*(?:[\s,，]+\d[\d.]*[\s,，]+\d[\d.]*)?(?=\s|$)/#) { String($0.output.1) }
-    }
     public static func marked(_ line: String) -> Bool { line.first { !$0.isWhitespace }.map { ">＞".contains($0) } ?? false }
     public static func parse(_ line: String) -> Action? {
         guard marked(line) else { return nil }

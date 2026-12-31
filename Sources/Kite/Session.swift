@@ -960,7 +960,7 @@ Only act knows how the work stands: never say that something is done, found or b
     private var writing: Round?
     private func seal() {
         guard let r = writing else { return }
-        if !r.taken.isEmpty { memory.add(.kite, r.taken.map(Action.placeless).joined(separator: "\n")) }
+        if !r.taken.isEmpty { memory.add(.kite, r.taken.joined(separator: "\n")) }
         writing = nil
     }
 
