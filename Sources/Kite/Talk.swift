@@ -24,6 +24,14 @@ import KiteCore
     // Whether the screen may be sent right now.
     var looking: () -> Bool = { true }
 
+    func check() async throws {
+        let line = try Line(route)
+        defer { line.close() }
+        try await withTaskCancellationHandler {
+            try await setup(line, "Listen.")
+        } onCancel: { line.close() }
+    }
+
     private func setup(_ line: Line, _ rules: String) async throws {
         let task = ["type":"string","description":"What the user said, word for word"]
         let parameters: JSON = ["type":"object","properties":["task":task],"required":["task"]]

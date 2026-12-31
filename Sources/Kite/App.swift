@@ -112,6 +112,7 @@ final class Host<V: View>: NSHostingView<V> {
         if UserDefaults.standard.bool(forKey: "welcomed") {
             shortcutNotice()
             window.orderFrontRegardless()
+            if CommandLine.arguments.contains("--settings") { general() }
         } else { welcome() }
     }
 
@@ -332,6 +333,17 @@ final class Host<V: View>: NSHostingView<V> {
     }
     @objc func general() { settings(.general) }
     @objc func recent() { settings(.history) }
+    func relaunch(_ language: String) {
+        // Wait for this copy to release the global shortcuts.
+        let launch = Process()
+        launch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launch.arguments = ["-c", #"while kill -0 "$1" 2>/dev/null; do sleep .1; done; exec /usr/bin/open "$2" --args --settings"#,
+                            "kite", String(getpid()), Bundle.main.bundlePath]
+        do { try launch.run() } catch { NSApp.presentError(error); return }
+        if language.isEmpty { UserDefaults.standard.removeObject(forKey: "AppleLanguages") }
+        else { UserDefaults.standard.set([language], forKey: "AppleLanguages") }
+        NSApp.terminate(nil)
+    }
     func settings(_ page: Session.Page) {
         if pane != nil { present() }
         else if !session.busy { open(settingsWindow(page)); pane?.makeFirstResponder(nil) }
@@ -339,9 +351,8 @@ final class Host<V: View>: NSHostingView<V> {
     func settingsWindow(_ page: Session.Page) -> NSWindow {
         let tabs = NSTabViewController()
         tabs.tabStyle = .toolbar
-        let lane: Channel = page == .service ? session.servicePage : .decide
         for page in Session.Page.allCases {
-            let view = NSHostingController(rootView: SettingsView(s: session, page: page, lane: lane))
+            let view = NSHostingController(rootView: SettingsView(s: session, page: page))
             view.title = page.name
             view.sizingOptions = .preferredContentSize
             let tab = NSTabViewItem(viewController: view)
@@ -353,7 +364,7 @@ final class Host<V: View>: NSHostingView<V> {
         let pane = NSWindow(contentViewController: tabs)
         pane.styleMask = [.titled,.closable]
         pane.toolbarStyle = .preference
-        pane.toolbar?.displayMode = .iconOnly
+        pane.toolbar?.displayMode = .iconAndLabel
         return pane
     }
     private func welcome() {
@@ -452,7 +463,7 @@ final class Host<V: View>: NSHostingView<V> {
         if session.busy { add("Stop", #selector(cancel)) }
         menu.addItem(.separator())
         add("Annotate Screen", #selector(annotate), free && (!session.busy || session.phase == .hearing), key: drawKey == nil ? "" : "d", with: .option)
-        add("Session History", #selector(recent), ready)
+        add("History", #selector(recent), ready)
         add("Settings…", #selector(general), ready, key: ",")
         menu.addItem(.separator())
         add("Move to Top", #selector(centerBar))

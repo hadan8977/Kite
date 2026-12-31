@@ -7,7 +7,7 @@ enum Channel: String, CaseIterable, Codable {
         switch self {
         case .listen: String(localized: "Dictation")
         case .decide: String(localized: "Reasoning")
-        case .speak: String(localized: "Read aloud")
+        case .speak: String(localized: "Speech")
         case .talk: String(localized: "Live")
         }
     }
@@ -33,7 +33,7 @@ enum Wire: String, Codable {
 
     var name: String {
         switch self {
-        case .mac: String(localized: "Mac")
+        case .mac: String(localized: "This Mac")
         case .sauc: String(localized: "Doubao SAUC")
         case .sse: String(localized: "Doubao TTS · SSE")
         case .seedTTS: String(localized: "Doubao TTS 3.0")
@@ -127,14 +127,6 @@ struct Route: Codable, Equatable {
     func shares(_ other: Route) -> Bool {
         provider != .custom && provider == other.provider && address == other.address &&
             (provider != .volc || (channel == .decide) == (other.channel == .decide))
-    }
-    // Whose key this is.
-    var owner: String {
-        switch provider {
-        case .volc: channel == .decide ? String(localized: "Volcengine Ark") : String(localized: "Doubao Speech")
-        case .eleven: String(localized: "ElevenLabs Speech")
-        default: provider.name
-        }
     }
     // Who refuses, in an error. A Chinese sentence goes on right behind it.
     var lead: String {

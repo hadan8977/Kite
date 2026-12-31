@@ -18,16 +18,25 @@ import os
     enum Phase { case idle, hearing, thinking, acting, confirm, reading, failed }
     enum Recorder { case idle, listening, rejected }
     enum Page: String, CaseIterable {
-        case general = "通用", service = "服务", history = "记录", usage = "用量"
+        case general, voice, model, history, usage
         var name: String {
             switch self {
             case .general: String(localized: "General")
-            case .service: String(localized: "Services")
+            case .voice: String(localized: "Voice")
+            case .model: String(localized: "Model")
             case .history: String(localized: "History")
             case .usage: String(localized: "Usage")
             }
         }
-        var symbol: String { self == .general ? "switch.2" : self == .service ? "waveform" : self == .history ? "clock" : "chart.bar" }
+        var symbol: String {
+            switch self {
+            case .general: "switch.2"
+            case .voice: "waveform"
+            case .model: "brain"
+            case .history: "clock"
+            case .usage: "chart.bar"
+            }
+        }
     }
     enum Remedy: Hashable {
         case open(Page), retry, edit
@@ -121,7 +130,7 @@ import os
     // What the user has said since they last began to talk. The transcript on show may be an older one.
     private var uttered = ""
     var task: String { doing }
-    var servicePage: Channel = .listen
+    var servicePage: Page = .voice
     private let log = Logger(subsystem: "app.kite.desktop", category: "latency")
     private var onset = ContinuousClock.now
     func measure(_ stage: String) {
@@ -355,7 +364,7 @@ Looking for something or comparing versions, open every candidate and judge by i
         // Only a request that has done nothing yet is safe to send again.
         var remedy = error is URLError && !submitted.isEmpty && steps.isEmpty ? Remedy.retry : .edit
         if case .setup = issue { remedy = .open(.general) }
-        if case .service = issue { remedy = .open(.service) }
+        if case .service = issue { remedy = .open(servicePage) }
         restore = submitted.isEmpty ? transcript : submitted
         if draft.isEmpty && !composing() { draft = restore }
         if talk != nil || held { disconnect() }
@@ -521,7 +530,7 @@ Looking for something or comparing versions, open every candidate and judge by i
             let route = settings.microphone
             guard route.wire == .mac || !route.key.isEmpty else {
                 connecting = false; layout()
-                if busy { flash("No voice service configured") } else { servicePage = route.channel; openSettings(.service) }
+                if busy { flash("No voice service configured") } else { openSettings(.voice) }
                 return
             }
             let allowed = await AVCaptureDevice.requestAccess(for: .audio)
@@ -542,7 +551,7 @@ Looking for something or comparing versions, open every candidate and judge by i
                 guard self.micID == micID else { return }
                 connecting = false; sound.shutdown()
                 if busy { flash((error as? Issue)?.message ?? "Microphone unavailable") }
-                else { servicePage = route.channel; fail(error, turn) }
+                else { servicePage = .voice; fail(error, turn) }
             }
         }
     }
@@ -589,7 +598,7 @@ Looking for something or comparing versions, open every candidate and judge by i
         // Half of what was said may be the wrong half.
         else if let missed {
             if work != nil && !unsure || reader != nil { linger(); resume(); flash("I didn’t catch that") }
-            else { drop(); servicePage = .listen; fail(missed, turn) }
+            else { drop(); servicePage = .voice; fail(missed, turn) }
         } else {
             var words = all()
             let long = onset.duration(to: .now) > .seconds(1.5)
@@ -742,7 +751,7 @@ that's enough, leave it → stop
         submitted = words; transcript = words; restore = ""
         endInk()
         screen.pinned = ink?.display
-        servicePage = .decide
+        servicePage = .model
         show(hands ? .acting : .thinking)
         if !on { carry(words, drawing: ink) }
     }
@@ -785,7 +794,7 @@ Only act knows how the work stands: never say that something is done, found or b
                 return
             } catch {
                 guard live, talk === socket else { return }
-                guard (error as? URLError)?.code == .networkConnectionLost else { servicePage = .talk; fail(error, turn); return }
+                guard (error as? URLError)?.code == .networkConnectionLost else { servicePage = .voice; fail(error, turn); return }
                 if work == nil { reset() } else { linger(); resume() }
                 connecting = true; layout()
             }
@@ -798,7 +807,7 @@ Only act knows how the work stands: never say that something is done, found or b
         case .began:
             if work == nil { socket.drop(); reset() }
             else { sound.silence(); if !held { prior = phase } }
-            onset = .now; measure("voice-gated"); servicePage = .talk; phase = .hearing
+            onset = .now; measure("voice-gated"); servicePage = .voice; phase = .hearing
             transcript = ""; uttered = ""; taken = false
         case _ where !busy: return
         case .hearing(let words): transcript = words; uttered = words
@@ -832,7 +841,7 @@ Only act knows how the work stands: never say that something is done, found or b
             paused = []; patience = .zero; taken = true
             if work != nil, approval == nil { added.append(words); submitted += "\n" + words; break }
             if work != nil { submitted = ""; reset() }
-            submitted = words; transcript = words; servicePage = .decide; show(.thinking)
+            submitted = words; transcript = words; servicePage = .model; show(.thinking)
             start { [self] id in
                 do {
                     try await run(words)

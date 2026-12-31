@@ -24,7 +24,7 @@ struct Memory {
     init(_ past: String = "") { self.past = past }
 
     // Models answer in the language of the screen or of these instructions unless the last thing they read names another.
-    private var tongue = Locale.preferredLanguages.first ?? "en"
+    private var tongue = systemLanguages.first ?? "en"
     mutating func add(_ role: Memo.Role, _ text: String, scene: String = "", images: [Data] = []) {
         if text.hasPrefix("User: "), let spoken = Self.tongue(String(text.dropFirst(6))), Locale(identifier: spoken).language.languageCode != Locale(identifier: tongue).language.languageCode { tongue = spoken }
         let name = Locale(identifier: "en").localizedString(forIdentifier: tongue) ?? tongue
@@ -103,7 +103,7 @@ extension Gateway {
             try await Task.sleep(for: .seconds(1)); return try await session.bytes(for: request)
         }
     }
-    static func think(_ route: Route, rules: String, memory: Memory, deep: Bool, session: UUID? = nil) -> AsyncThrowingStream<String, Error> {
+    static func think(_ route: Route, rules: String, memory: Memory, deep: Bool, session: UUID? = nil, checking: Bool = false) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { stream in
             let state = OSAllocatedUnfairLock(initialState: (ended: false, request: Optional<URLSessionTask>.none))
             let task = Task {
@@ -177,9 +177,9 @@ extension Gateway {
                     if wire == .chat { body["stream_options"] = ["include_usage":true] }
                     if deep { request.timeoutInterval = 40 }
                     request.httpBody = try JSONSerialization.data(withJSONObject:body)
-                    var (bytes, response) = try await answer(to: request)
+                    var (bytes, response) = checking ? try await Gateway.session.bytes(for: request) : try await answer(to: request)
                     // Busy or briefly down. One more try costs a second and saves the whole task.
-                    if [429, 500, 502, 503, 504].contains((response as? HTTPURLResponse)?.statusCode) {
+                    if !checking, [429, 500, 502, 503, 504].contains((response as? HTTPURLResponse)?.statusCode) {
                         bytes.task.cancel(); try await Task.sleep(for: .seconds(1)); (bytes, response) = try await answer(to: request)
                     }
                     let connection = bytes.task
@@ -228,13 +228,14 @@ extension Gateway {
                         if let text, !text.isEmpty {
                             received += text.utf8.count
                             if !state.withLock({ $0.ended }) { stream.yield(text) }
+                            if checking { break }
                         }
                     }
                     guard received > 0 else { throw Issue.service("No response") }
                     if cut { throw Issue.hint("The reply was cut short. Try smaller steps.") }
                     stream.finish()
                 } catch { stream.finish(throwing:error) }
-                if report != nil || received > 0 || Task.isCancelled {
+                if !checking && (report != nil || received > 0 || Task.isCancelled) {
                     await Usage.book.add(report, model: route.model, session: session, sent: sent, pictures: pictures, received: received)
                 }
             }
@@ -243,7 +244,7 @@ extension Gateway {
                 state.withLock { $0.ended = true }
                 // The last useful line often comes just before the usage report.
                 Task {
-                    try? await Task.sleep(for: .seconds(1))
+                    if !checking { try? await Task.sleep(for: .seconds(1)) }
                     task.cancel()
                     state.withLock { $0.request }?.cancel()
                 }

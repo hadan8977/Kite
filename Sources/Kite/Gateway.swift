@@ -31,6 +31,31 @@ enum Gateway {
     }
 
     typealias Samples = AsyncStream<(Data, Bool)>
+
+    @MainActor static func check(_ route: Route) async throws {
+        switch route.channel {
+        case .listen:
+            let silence = Samples { stream in
+                stream.yield((Data(count: Int(route.rate)), true))
+                stream.finish()
+            }
+            _ = try await listen(route: route, mac: nil, input: silence) { _ in }
+        case .decide:
+            var memory = Memory()
+            memory.add(.user, "Hi")
+            for try await word in think(route, rules: "Reply OK.", memory: memory, deep: false, checking: true) {
+                if !word.isEmpty { return }
+            }
+            throw Issue.service("No response")
+        case .speak:
+            var heard = false
+            try await read("Hi", route: route) { if $0.count >= 2 { heard = true } }
+            guard heard else { throw Issue.hint("Read aloud was interrupted") }
+        case .talk:
+            try await Talk(route).check()
+        }
+    }
+
     static func refusal(_ name: String, _ code: Int) -> Issue {
         switch code {
         case 400: .service("Invalid API key or model for \(name)")

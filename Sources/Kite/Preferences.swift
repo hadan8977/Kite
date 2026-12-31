@@ -3,6 +3,10 @@ import AVFoundation
 import Security
 import KiteCore
 
+var systemLanguages: [String] {
+    UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["AppleLanguages"] as? [String] ?? ["en"]
+}
+
 enum Vault {
     static func query(_ key: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "app.kite.desktop",
@@ -49,8 +53,11 @@ enum Appearance: String {
     @Published var routes = Channel.allCases.map { Route($0, $0 == .listen ? .mac : .volc) }
     @AppStorage("conversation") var conversation = false
     @AppStorage("guideOnly") var guideOnly = false
-    // Sends, deletes and submits without a pause. Money, permissions and what no Trash keeps still need a yes.
     @AppStorage("trusting") var trusting = false
+    var actions: Int {
+        get { guideOnly ? 0 : trusting ? 2 : 1 }
+        set { guideOnly = newValue == 0; trusting = newValue == 2 }
+    }
     @AppStorage("sight") var vision = true
     @AppStorage("watch") var watch = true
     @AppStorage("readAloud") var readAloud = false
@@ -126,7 +133,7 @@ enum Appearance: String {
         }
         return (routes, removed)
     }
-    // Keep each template and manual format separate. Credentials belong to an address.
+    // Credentials belong to an address.
     private func borrow(_ i: Int) {
         guard routes[i].key.isEmpty, let lender = routes.first(where: { !$0.key.isEmpty && $0.shares(routes[i]) }) else { return }
         routes[i].key = lender.key
@@ -140,12 +147,17 @@ enum Appearance: String {
             changed.insert(r.account)
         }
     }
-    func choose(_ i: Int, _ provider: Provider, format: Wire? = nil) {
-        var next = Route(routes[i].channel, provider)
-        if let format { next.wire = format }
-        if next.wire == .tts { next.model = "grok-tts" }
+    func choose(_ i: Int, _ provider: Provider) {
         var old = routes[i]
-        guard old.slot != next.slot else { return }
+        guard old.provider != provider else { return }
+        if provider == .custom && old.wire != .mac {
+            parked[old.slot] = old
+            routes[i].address = old.endpoint
+            routes[i].provider = .custom
+            setKey(i, old.key)
+            return
+        }
+        let next = Route(old.channel, provider)
         old.key = ""
         parked[old.slot] = old
         routes[i] = parked[next.slot] ?? next
@@ -159,16 +171,6 @@ enum Appearance: String {
         if provider == .custom { return }
         if provider.supports(.speak) { choose(2, provider) }
         else if tts.key.isEmpty { choose(2, Provider.groups[0].contains(provider) ? .volc : .eleven) }
-    }
-    func editEndpoint(_ i: Int, _ value: String) {
-        let route = routes[i]
-        guard route.endpoint != value else { return }
-        if route.provider != .custom {
-            choose(i, .custom, format: route.wire)
-            routes[i].model = route.model
-            routes[i].voice = route.voice
-        }
-        move(i, to: value)
     }
     func move(_ i: Int, to address: String) {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)

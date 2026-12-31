@@ -86,7 +86,7 @@ struct MacDictation {
     init() async throws {
         let unavailable = Issue.service("Mac dictation unavailable")
         guard SpeechTranscriber.isAvailable else { throw unavailable }
-        for language in Locale.preferredLanguages {
+        for language in systemLanguages {
             guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: language)) else { continue }
             let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
             do {
