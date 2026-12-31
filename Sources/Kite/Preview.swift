@@ -86,7 +86,7 @@ extension App {
                 s.caption = String(localized: "Three things changed last week.\n\n1. The legend on the cover no longer overlaps the title.\n2. Page 6 has new data in the original table.\n3. The presentation now takes 5 minutes.")
             case "speaking": s.phase = .reading; s.caption = String(localized: "There are two reviews in the second week of June.")
             case "working": s.phase = .acting; s.doing = String(localized: "Clicking Send"); s.caption = String(localized: "I’ll send Xiaoman Lin the review time.")
-            case "service": s.phase = .failed; s.caption = String(localized: "No service configured"); s.recovery = .open(.service)
+            case "service": s.phase = .failed; s.caption = String(localized: "No service configured"); s.recovery = .open(.model)
             case "access": s.phase = .failed; s.caption = String(localized: "Screen recording access denied"); s.recovery = .open(.general)
             case "failed": s.phase = .failed; s.caption = String(localized: "Connection lost"); s.draft = String(localized: "Summarize this document"); s.recovery = .retry
             case "notice": s.notice = String(localized: "You’re in control")
@@ -121,12 +121,22 @@ extension App {
         }
         window.orderOut(nil)
         s.reset(); s.history = []; s.notes = []; s.live = false; s.draft = ""; s.compact = true
-        await preview("settings-history-empty", nil, SettingsView(s: s, page: .history))
+        func page(_ name: String, _ page: Session.Page, dark: Bool = false, missing: [Access] = [], usage: Usage.Summary? = nil) async {
+            await preview("settings-" + name, nil, dark: dark, SettingsView(s: s, page: page, missing: missing, usage: usage))
+        }
+        await page("history-empty", .history)
+        let yesterday = Date.now.addingTimeInterval(-86400)
         s.history = [.init(request: String(localized: "Find last week’s proposal"), result: String(localized: "I found two matching proposals in Documents."), steps: [String(localized: "Finder · Click"),String(localized: "Finder · Scroll")]),
-                     .init(request: String(localized: "Open Finder"), result: String(localized: "App opened"), steps: [])]
-        await preview("settings-general", nil, SettingsView(s: s, page: .general))
-        await preview("settings-general-dark", nil, dark: true, SettingsView(s: s, page: .general))
-        await preview("settings-history", nil, SettingsView(s: s, page: .history))
+                     .init(time: yesterday, request: String(localized: "Open Finder"), result: String(localized: "App opened"), steps: [])]
+        await page("history", .history)
+        s.notes = [String(localized: "Reviews are always on Thursday afternoons."), String(localized: "When organizing proposals, list this week’s required changes first, group them by owner, and finish with a link to the original document.")]
+        await page("history-memories", .history)
+        await page("history-memories-dark", .history, dark: true)
+        s.notes = []
+        for dark in [false, true] {
+            await page("general" + (dark ? "-dark" : ""), .general, dark: dark)
+            await page("general-access" + (dark ? "-dark" : ""), .general, dark: dark, missing: Access.allCases)
+        }
         let morning = Calendar.current.startOfDay(for: .now)
         var usage = Usage.Summary(count: Count(input: 1190000, cached: 820000, output: 90000))
         for (i,n) in [18,42,95,174,86,24,68,130,212,145,84,127,75].enumerated() {
@@ -136,32 +146,58 @@ extension App {
         usage.sessions = [.init(id: "", title: "", time: morning, tokens: 334000),
                           .init(id: "1", title: s.history[0].request, time: morning.addingTimeInterval(68400), tokens: 904000),
                           .init(id: "2", title: s.history[1].request, time: morning.addingTimeInterval(28800), tokens: 42000)]
-        await preview("settings-usage", nil, SettingsView(s: s, page: .usage, usage: usage))
-        await preview("settings-usage-dark", nil, dark: true, SettingsView(s: s, page: .usage, usage: usage))
-        await preview("settings-usage-empty", nil, SettingsView(s: s, page: .usage, usage: .init()))
-        s.notes = [String(localized: "Reviews are always on Thursday afternoons."), String(localized: "When organizing proposals, list this week’s required changes first, group them by owner, and finish with a link to the original document.")]
-        await preview("settings-notes", nil, SettingsView(s: s, page: .history))
-        s.notes = []
-        await preview("settings-service", nil, SettingsView(s: s, page: .service))
-        for lane in [Channel.listen,.speak,.talk] {
-            await preview("settings-\(lane.index)", nil, SettingsView(s: s, page: .service, lane: lane))
-        }
-        s.settings.setKey(0, "fixture-secret")
-        s.settings.choose(1, .custom, format: .messages)
-        s.settings.move(1, to: "https://api.anthropic.com/v1")
-        s.settings.routes[1].model = "claude-opus-5-6"
-        await preview("settings-custom", nil, SettingsView(s: s, page: .service))
+        await page("usage", .usage, usage: usage)
+        await page("usage-dark", .usage, dark: true, usage: usage)
+        await page("usage-empty", .usage, usage: .init())
+
+        // A service without a key, being checked, working, refused, and one of the user's own.
+        let p = s.settings, kept = (p.conversation, p.readAloud, p.guideOnly)
+        func answer(_ i: Int, _ words: String?) { p.verdicts[p.routes[i].trimmed] = words }
+        func refused(_ i: Int) { answer(i, Gateway.refusal(p.routes[i].lead, 401).errorDescription) }
+        p.conversation = false; p.readAloud = false; p.guideOnly = false
+        await page("model", .model)
+        p.setKey(1, "fixture-secret")
+        await page("model-checking", .model)
+        answer(1, "")
+        await page("model-works", .model)
+        refused(1)
+        await page("model-refused", .model)
+        await page("model-refused-dark", .model, dark: true)
+        p.choose(1, .ali)
+        await page("model-ali", .model)
+        p.routes[1] = Route(.decide, .custom)
+        await page("model-custom-empty", .model)
+        p.routes[1].wire = .messages
+        p.move(1, to: "https://api.anthropic.com/v1"); p.setKey(1, "fixture-secret"); p.routes[1].model = "claude-opus-5-6"
+        answer(1, "")
+        await page("model-custom", .model)
+        await page("voice", .voice)
+        await page("voice-dark", .voice, dark: true)
+        p.readAloud = true
+        await page("voice-speech", .voice)
+        p.choose(0, .ai); p.setKey(0, "fixture-secret"); answer(0, "")
+        p.choose(2, .eleven); p.setKey(2, "fixture-secret"); refused(2)
+        await page("voice-services", .voice)
+        await page("voice-services-dark", .voice, dark: true)
+        p.choose(0, .custom); p.choose(2, .custom)
+        await page("voice-custom", .voice)
+        p.conversation = true
+        await page("voice-live", .voice)
+        p.setKey(3, "fixture-secret"); answer(3, "")
+        await page("voice-live-works", .voice)
+        (p.conversation, p.readAloud, p.guideOnly) = kept
         let frame = settingsWindow(.general)
         frame.isReleasedWhenClosed = false
         await store("settings-window", window: frame)
         let fresh = Preferences()
         let pages: [(String, Int, Provider?, Bool)] = [
-            ("welcome-1", 0, nil, false), ("welcome-2", 1, .ai, false), ("welcome-2-claude", 1, .claude, false),
+            ("welcome-1", 0, nil, false), ("welcome-2", 1, .ai, false), ("welcome-2-claude", 1, .claude, false), ("welcome-2-custom", 1, .custom, false),
             ("welcome-2-doubao", 1, .volc, true), ("welcome-3", 2, nil, false), ("welcome-1-dark", 0, nil, true)]
         for (name, step, provider, dark) in pages {
             let tour = Tour()
             tour.step = step
             if let provider { fresh.adopt(provider) }
+            if provider == .claude { fresh.setKey(1, "fixture-secret"); fresh.verdicts[fresh.brain.trimmed] = "" }
             await preview(name, Welcome.size, dark: dark, Welcome(tour: tour, p: fresh, s: s) {})
         }
         if let screen = NSScreen.main, let drawing = Drawing(screen) {

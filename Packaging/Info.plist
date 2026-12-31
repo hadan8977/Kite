@@ -24,6 +24,6 @@
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Kite transcribes speech on your Mac or sends audio to your chosen Dictation or Live service.</string>
-    <key>NSScreenCaptureUsageDescription</key><string>When Kite may see the screen, it sends the entire display, including the menu bar and Dock, to your chosen Reasoning or Live service.</string>
+    <key>NSScreenCaptureUsageDescription</key><string>When Kite may see the screen, it sends the entire display, including the menu bar and Dock, to your chosen Model or Live service.</string>
 </dict>
 </plist>

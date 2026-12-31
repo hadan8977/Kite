@@ -63,6 +63,13 @@ enum Appearance: String {
     @AppStorage("watch") var watch = true
     @AppStorage("readAloud") var readAloud = false
     @AppStorage("early") var early = true
+    // Chosen for Kite alone, here or in the system's own settings.
+    var language: String {
+        let own = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0)?["AppleLanguages"] as? [String] }
+        return ["en", "zh-Hans"].first { own?.first?.hasPrefix($0) == true } ?? ""
+    }
+    // What a service said when it was last tried. Nothing means that it works.
+    @Published var verdicts: [Route: String] = [:]
     private(set) var loadingKeys: Task<Void, Never>?
     private var vault: [String: String] = [:]
     private var changed = Set<String>()
@@ -149,21 +156,15 @@ enum Appearance: String {
         }
     }
     func choose(_ i: Int, _ provider: Provider) {
-        var old = routes[i]
+        let old = routes[i]
         guard old.provider != provider else { return }
-        if provider == .custom && old.wire != .mac {
-            parked[old.slot] = old
-            routes[i].address = old.endpoint
-            routes[i].provider = .custom
-            setKey(i, old.key)
-            return
-        }
-        let next = Route(old.channel, provider)
-        old.key = ""
-        parked[old.slot] = old
+        var next = Route(old.channel, provider)
+        // A service of one's own starts from what is on show.
+        if provider == .custom && old.wire != .mac { next = old; next.address = old.endpoint; next.provider = .custom }
+        parked[old.slot] = old; parked[old.slot]?.key = ""
         routes[i] = parked[next.slot] ?? next
         borrow(i)
-        if routes[i].key.isEmpty { routes[i].key = vault[routes[i].account] ?? "" }
+        if routes[i].key.isEmpty { routes[i].key = vault[routes[i].account] ?? "" } else { setKey(i, routes[i].key) }
     }
     func adopt(_ provider: Provider) {
         choose(1, provider)
@@ -201,11 +202,8 @@ enum Appearance: String {
     @discardableResult func commit() -> LocalizedStringResource? {
         guard !previewing else { return nil }
         var failure: LocalizedStringResource?
-        for i in routes.indices {
-            for field in [\Route.key, \Route.model, \Route.voice, \Route.address] {
-                routes[i][keyPath: field] = routes[i][keyPath: field].trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
+        routes = routes.map(\.trimmed)
+        verdicts = verdicts.filter { $0.value.isEmpty }
         for account in changed {
             do {
                 let key = vault[account, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -228,6 +226,7 @@ enum Access: String, CaseIterable {
         case .control: String(localized: "Accessibility")
         }
     }
+    static var missing: [Access] { allCases.filter { !$0.granted } }
     var symbol: String { self == .voice ? "mic" : self == .screen ? "macwindow" : "cursorarrow" }
     var granted: Bool {
         guard !previewing else { return self == .voice }

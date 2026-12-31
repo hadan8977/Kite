@@ -344,7 +344,11 @@ final class Host<V: View>: NSHostingView<V> {
     }
     func settings(_ page: Session.Page) {
         if pane != nil { present() }
-        else if !session.busy { open(settingsWindow(page)); pane?.makeFirstResponder(nil) }
+        else if !session.busy {
+            // A service that has just failed is tried again, whatever it said before.
+            if session.phase == .failed { session.settings.verdicts = [:] }
+            open(settingsWindow(page)); pane?.makeFirstResponder(nil)
+        }
     }
     func settingsWindow(_ page: Session.Page) -> NSWindow {
         let tabs = NSTabViewController()
@@ -456,7 +460,7 @@ final class Host<V: View>: NSHostingView<V> {
         let free = pane == nil, ready = free && !session.busy
         let open = window.isVisible && !session.compact
         let shortcut = session.shortcut
-        add(open ? "Collapse" : "Show", #selector(toggle), key: shortcut?.equivalent ?? "", with: shortcut?.flags ?? [])
+        add(open ? "Collapse" : "Show Kite", #selector(toggle), key: shortcut?.equivalent ?? "", with: shortcut?.flags ?? [])
         add(session.live ? "Turn Off Microphone" : session.connecting ? "Cancel Connection" : "Turn On Microphone", #selector(voice), free)
         if session.busy { add("Stop", #selector(cancel)) }
         menu.addItem(.separator())

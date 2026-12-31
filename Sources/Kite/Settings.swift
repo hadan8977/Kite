@@ -1,9 +1,12 @@
 import SwiftUI
 import Charts
+import CoreAudio
+import KiteCore
 
 struct AccessRows: View {
+    var rows = Access.allCases
     var body: some View {
-        ForEach(Access.allCases, id: \.self) { access in
+        ForEach(rows, id: \.self) { access in
             // Permissions change in System Settings, so each row looks again every second while visible.
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let granted = access.granted
@@ -24,56 +27,81 @@ struct AccessRows: View {
     }
 }
 
+// The key, and whether it works. One real request answers that, once what was typed has rested for a second.
 struct KeyRow: View {
     @ObservedObject var p: Preferences
-    let lane: Int
+    let lane: Channel
     var body: some View {
-        let route = p.routes[lane], title: LocalizedStringKey = route.provider == .custom ? "API key" : "\(route.owner) API key"
-        LabeledContent(title) {
-            HStack(spacing: 12) {
-                SecureField("", text: Binding(get: { p.routes[lane].key }, set: { p.setKey(lane, $0) }), prompt: Text("Paste API key"))
-                    .labelsHidden().textFieldStyle(.plain).multilineTextAlignment(.trailing).accessibilityLabel(title)
-                if route.key.isEmpty, let page = route.console {
-                    Link("Get key", destination: page).font(.label).foregroundStyle(.primary)
+        let route = p.routes[lane.index], asked = route.trimmed, verdict = p.verdicts[asked]
+        let open = asked.complete && verdict == nil ? asked : nil
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent("API key") {
+                HStack(spacing: 10) {
+                    SecureField("API key", text: Binding(get: { p.routes[lane.index].key }, set: { p.setKey(lane.index, $0) }), prompt: Text("Paste API key"))
+                        .labelsHidden().textFieldStyle(.plain).multilineTextAlignment(.trailing)
+                    if route.key.isEmpty, let page = route.console {
+                        Link("Get key", destination: page).font(.label).foregroundStyle(.primary)
+                    } else if asked.complete {
+                        ZStack {
+                            if verdict == nil { ProgressView().controlSize(.small).accessibilityLabel("Checking key").transition(.blurReplace) }
+                            else if verdict == "" { Image(systemName: "checkmark").accessibilityLabel("Key verified").transition(.blurReplace) }
+                            else {
+                                Button { p.verdicts[asked] = nil } label: { Image(systemName: "arrow.clockwise") }
+                                    .buttonStyle(.plain).accessibilityLabel("Try Again").help("Try Again").transition(.blurReplace)
+                            }
+                        }.font(.label).foregroundStyle(.secondary).frame(width: 16, height: 16).animation(.smooth, value: verdict)
+                    }
                 }
             }
+            if let verdict, !verdict.isEmpty { Text(verdict).font(.callout).fixedSize(horizontal: false, vertical: true) }
         }
-        .task(id: route.account) { await p.recall(lane) }
+        .task(id: route.account) { await p.recall(lane.index) }
+        .task(id: open) {
+            guard let open, !previewing else { return }
+            var verdict = ""
+            do {
+                try await Task.sleep(for: .seconds(1))
+                try await Gateway.check(open)
+            } catch { verdict = (error as? Issue)?.errorDescription ?? String(localized: "Couldn’t connect to \(open.lead)") }
+            if !Task.isCancelled { p.verdicts[open] = verdict }
+        }
     }
 }
 
-struct ServiceForm: View {
+// A service, the same wherever one is chosen: whose it is, its key, and what else that choice needs.
+struct ServiceRows: View {
     @ObservedObject var p: Preferences
     let lane: Channel
-    var setup = false
-    private var i: Int { lane.index }
-    private var route: Route { p.routes[i] }
     var body: some View {
-        Section {
-            let format: LocalizedStringKey = setup ? "Reasoning format" : "Format"
-            Picker(format, selection: Binding(get: { route.wire }, set: { wire in
-                if wire != route.wire { p.choose(i, wire == .mac ? .mac : .custom, format: wire) }
-            })) {
-                ForEach(lane.formats, id: \.self) { Text($0.name) }
+        let i = lane.index, route = p.routes[i]
+        Picker("Provider", selection: Binding(get: { p.routes[i].provider }, set: { p.choose(i, $0) })) {
+            ForEach(Provider.groups, id: \.self) { group in
+                ForEach(group.filter { $0.supports(lane) }, id: \.self) { Text($0.name) }
+                Divider()
             }
-            if route.wire != .mac {
-                TextField("Address", text: Binding(get: { route.endpoint }, set: { p.editEndpoint(i, $0) }),
-                          prompt: route.wire.socket ? Text("wss://example.com") : Text("https://example.com/v1"), axis: .vertical)
-                    .lineLimit(1...3).help(route.endpoint)
-                if route.provider == .ali {
-                    TextField("Workspace", text: Binding(get: { route.address }, set: { p.move(i, to: $0) }), prompt: Text("Optional"))
-                }
-                KeyRow(p: p, lane: i)
-                if route.wire != .tts {
-                    HStack {
-                        TextField("Model", text: $p.routes[i].model)
-                        if ![.sauc,.sse,.seedTTS,.seed].contains(route.wire) {
-                            ModelList(route: route, model: $p.routes[i].model).id(route.account + route.wire.rawValue)
-                        }
+            Text(Provider.custom.name).tag(Provider.custom)
+        }
+        if route.provider == .custom {
+            Picker("API format", selection: $p.routes[i].wire) {
+                ForEach(lane.formats.filter { $0 != .mac }, id: \.self) { Text($0.name) }
+            }
+            TextField("Address", text: Binding(get: { p.routes[i].address }, set: { p.move(i, to: $0) }),
+                      prompt: Text(verbatim: route.wire.socket ? "wss://" : "https://"), axis: .vertical).lineLimit(1...3)
+        }
+        if route.provider == .ali {
+            TextField("Workspace", text: Binding(get: { p.routes[i].address }, set: { p.move(i, to: $0) }), prompt: Text("Optional"))
+        }
+        if route.provider != .mac {
+            KeyRow(p: p, lane: lane)
+            if route.wire != .tts {
+                HStack {
+                    TextField("Model", text: $p.routes[i].model, prompt: Text("Required"))
+                    if ![.sauc,.sse,.seedTTS,.seed].contains(route.wire) {
+                        ModelList(route: route, model: $p.routes[i].model).id(route.account + route.wire.rawValue)
                     }
                 }
-                if lane == .speak || lane == .talk { TextField("Voice", text: $p.routes[i].voice) }
             }
+            if lane == .speak || lane == .talk { TextField("Voice ID", text: $p.routes[i].voice, prompt: Text("Required")) }
         }
     }
 }
@@ -185,62 +213,103 @@ struct SettingsView: View {
     @ObservedObject var s: Session
     @ObservedObject var p: Preferences
     let page: Session.Page
-    @State private var lane: Channel
     @Environment(\.colorScheme) private var scheme
     private let fixture: Usage.Summary?
+    @State private var missing: [Access]
+    @State private var inputs: [(id: String, name: String)]
     @State private var days = 1
     @State private var usage = Usage.Summary()
     @State private var today = Calendar.current.startOfDay(for: .now)
-    init(s: Session, page: Session.Page, lane: Channel = .decide, usage: Usage.Summary? = nil) {
+    init(s: Session, page: Session.Page, missing: [Access] = Access.missing, usage: Usage.Summary? = nil) {
         self.s = s; p = s.settings; self.page = page
         fixture = usage
-        _lane = State(initialValue: lane)
+        _missing = State(initialValue: missing)
+        _inputs = State(initialValue: page == .voice ? Sound.inputs() : [])
     }
 
     @ViewBuilder private var general: some View {
+        // The screen needs no permission as long as Kite may not look at it.
+        let rows = missing.filter { $0 != .screen || p.vision }
+        if !rows.isEmpty { Section("Permissions") { AccessRows(rows: rows) } }
         Section {
-            LabeledContent("Show") { ShortcutRow(s: s) }
-            LabeledContent("Stop") { Access.control.granted ? Text("Esc Esc") : Text("⌥ Esc") }
+            Picker("Language", selection: Binding(get: { p.language }, set: { (NSApp.delegate as? App)?.relaunch($0) })) {
+                Text("Follow system").tag("")
+                Divider()
+                Text(verbatim: "English").tag("en")
+                Text(verbatim: "简体中文").tag("zh-Hans")
+            }
             Picker("Appearance", selection: $p.appearance) {
-                Text("Auto").tag(Appearance.auto)
+                Text("Follow system").tag(Appearance.auto)
                 Text("Light").tag(Appearance.light)
                 Text("Dark").tag(Appearance.dark)
             }.pickerStyle(.segmented)
         }
         Section {
-            SightRow(p: p)
-            Toggle("Answers and annotations only", isOn: $p.guideOnly)
-            Toggle("Never ask", isOn: $p.trusting).disabled(p.guideOnly)
-            Toggle("Act while I speak", isOn: $p.early).disabled(p.guideOnly || p.conversation || !p.asr.wire.streaming)
-            Toggle("Read aloud", isOn: $p.readAloud).disabled(!p.tts.ready && !p.readAloud)
+            LabeledContent("Show Kite") { ShortcutRow(s: s) }
+            LabeledContent("Stop") { missing.contains(.control) ? Text("⌥ Esc") : Text("Esc twice") }
         }
-        Section("Permissions") { AccessRows() }
+        Section {
+            SightRow(p: p)
+            Picker("Actions", selection: $p.actions) {
+                Text("Explain only").tag(0)
+                Text("Ask before sending, deleting or paying").tag(1)
+                Text("Do everything without asking").tag(2)
+            }
+        }
         if let update = (NSApp.delegate as? App)?.update, update.available { Section { UpdateRow(update: update) } }
     }
 
-    @ViewBuilder private var service: some View {
-        HStack {
-            Picker("Channel", selection: $lane) {
-                ForEach(Channel.allCases, id: \.self) { Text($0.name) }
-            }.pickerStyle(.segmented).labelsHidden()
-            Spacer()
-
-            Menu("Presets") {
-                ForEach(Provider.groups, id: \.self) { group in
-                    if group != Provider.groups.first { Divider() }
-                    ForEach(group.filter { $0.supports(lane) }, id: \.self) { provider in
-                        Button(provider.name) { p.choose(lane.index, provider) }
-                    }
-                }
-            }.fixedSize()
+    @ViewBuilder private var voice: some View {
+        Section {
+            // A microphone that is away gives its place to the system's, and takes it back when it returns.
+            Picker("Microphone", selection: Binding(get: { inputs.contains { $0.id == p.input } ? p.input : "" }, set: { p.input = $0 })) {
+                let current = try? AudioHardwareSystem.shared.defaultInputDevice?.name
+                Text(verbatim: [String(localized: "Follow system"), current].compactMap(\.self).joined(separator: " · ")).tag("")
+                Divider()
+                ForEach(inputs, id: \.id) { Text($0.name) }
+            }
+            Picker("Mode", selection: $p.conversation) {
+                Text("Standard").tag(false)
+                Text("Live").tag(true)
+            }.pickerStyle(.segmented)
         }
-        if lane == .talk { Toggle("Live", isOn: $p.conversation) }
-        ServiceForm(p: p, lane: lane).id(lane)
+        if p.conversation { Section { ServiceRows(p: p, lane: .talk) } }
+        else {
+            Section("Dictation") {
+                ServiceRows(p: p, lane: .listen)
+                if p.asr.wire.streaming && !p.guideOnly { Toggle("Start before I finish", isOn: $p.early) }
+            }
+            Section {
+                Toggle("Speak answers", isOn: $p.readAloud)
+                if p.readAloud { ServiceRows(p: p, lane: .speak) }
+            }
+        }
     }
 
+    private func list(_ title: LocalizedStringKey, clear: @escaping () -> Void, @ViewBuilder rows: () -> some View) -> some View {
+        Section { rows() } header: { HStack { Text(title); Spacer(); Button("Clear", action: clear).controlSize(.small).font(.callout) } }
+    }
     @ViewBuilder private var history: some View {
+        if !s.history.isEmpty {
+            list("History", clear: s.clearHistory) {
+                ForEach(s.history) { item in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(item.request).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Text(item.time, format: Calendar.current.isDateInToday(item.time) ? .dateTime.hour().minute() : .dateTime.month().day().hour().minute())
+                                .font(.callout).foregroundStyle(.tertiary).fixedSize()
+                        }
+                        Text(item.result).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        if !item.steps.isEmpty {
+                            Text(item.steps.joined(separator: "  →  ")).font(.callout).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.padding(.vertical, 4)
+                }
+            }
+        }
         if !s.notes.isEmpty {
-            Section("Memories") {
+            list("Memories", clear: { s.notes = [] }) {
                 ForEach(s.notes, id: \.self) { note in
                     HStack {
                         Text(note).fixedSize(horizontal: false, vertical: true)
@@ -249,25 +318,6 @@ struct SettingsView: View {
                             .buttonStyle(.borderless).controlSize(.small).accessibilityLabel("Forget")
                     }
                 }
-            }
-        }
-        if !s.history.isEmpty {
-            Section {
-                ForEach(s.history) { item in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(item.request).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
-                            Spacer()
-                            Text(item.time, style: .time).font(.callout).foregroundStyle(.tertiary)
-                        }
-                        Text(item.result).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        if !item.steps.isEmpty {
-                            Text(item.steps.joined(separator: "  →  ")).font(.callout).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }.padding(.vertical, 4)
-                }
-            } footer: {
-                Button("Clear All") { s.clearHistory() }.frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
     }
@@ -304,7 +354,8 @@ struct SettingsView: View {
         Form {
             switch page {
             case .general: general
-            case .service: service
+            case .voice: voice
+            case .model: Section { ServiceRows(p: p, lane: .decide) }
             case .history: history
             case .usage: statistics
             }
@@ -313,6 +364,14 @@ struct SettingsView: View {
         .overlay {
             if page == .history && s.history.isEmpty && s.notes.isEmpty { ContentUnavailableView("No history yet", systemImage: "clock") }
             if page == .usage && usage.hours.isEmpty { ContentUnavailableView("No usage yet", systemImage: "chart.bar").allowsHitTesting(false) }
+        }
+        // Permissions and microphones come and go outside Kite.
+        .task {
+            while !previewing, !Task.isCancelled {
+                if page == .general { missing = Access.missing }
+                if page == .voice { inputs = Sound.inputs() }
+                try? await Task.sleep(for: .seconds(1))
+            }
         }
         .task(id: days) {
             guard page == .usage else { return }

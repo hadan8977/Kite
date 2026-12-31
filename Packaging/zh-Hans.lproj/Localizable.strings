@@ -1,5 +1,4 @@
 "Dictation" = "听写";
-"Reasoning" = "推理";
 "Speech" = "朗读";
 "Update automatically" = "自动更新";
 "Version" = "版本";
@@ -36,7 +35,6 @@
 "Annotating" = "标注";
 "End Annotation" = "结束标注";
 "Collapse" = "收起";
-"Show" = "唤起";
 "Turn Off Microphone" = "关闭麦克风";
 "Cancel Connection" = "取消连接";
 "Turn On Microphone" = "打开麦克风";
@@ -55,6 +53,7 @@
 "Arrow" = "箭头";
 "Done Esc" = "结束 Esc";
 "Esc Esc" = "Esc Esc";
+"Esc twice" = "连按两下 Esc";
 "⌥ Esc" = "⌥ Esc";
 
 "Connecting" = "正在连接";
@@ -77,11 +76,9 @@
 "Language" = "语言";
 "Follow system" = "跟随系统";
 "Appearance" = "外观";
-"Auto" = "自动";
 "Light" = "浅色";
 "Dark" = "深色";
 "Voice" = "语音";
-"System default" = "系统默认";
 "Mode" = "模式";
 "Standard" = "标准";
 "Start before I finish" = "没说完就动手";
@@ -157,8 +154,7 @@
 "Invalid Doubao Speech API key" = "豆包语音的密钥不对";
 "Read aloud returned %lld" = "朗读返回 %lld";
 "Invalid Gemini model name" = "Gemini 模型名不对";
-"Choose a format for Reasoning" = "请选择推理格式";
-"Reasoning failed" = "推理失败";
+"The model failed" = "模型出错了";
 "No response" = "没有回复";
 "The reply was cut short. Try smaller steps." = "一次说得太长，没写完。分几步试试？";
 "Can’t see the screen. Check Screen Recording access." = "看不到屏幕，检查录屏权限";
@@ -188,13 +184,15 @@
 "Allow %@" = "允许%@";
 "Provider" = "服务商";
 "API key" = "密钥";
+"Paste API key" = "粘贴密钥";
 "Get key" = "获取";
 "Checking key" = "正在检查密钥";
 "Key verified" = "密钥有效";
-"Format" = "格式";
+"API format" = "接口格式";
 "Address" = "地址";
 "Workspace" = "工作空间";
 "Optional" = "可选";
+"Required" = "必填";
 "Model" = "模型";
 "Voice ID" = "音色";
 "Shortcut unavailable" = "快捷键不可用";
@@ -207,8 +205,8 @@
 "Never" = "从不";
 "Actions" = "动手";
 "Explain only" = "只讲解，不动手";
-"Ask before what matters" = "重要的先问我";
-"Do everything" = "全部直接做";
+"Ask before sending, deleting or paying" = "发送、删除、付款前先问我";
+"Do everything without asking" = "全部直接做，不问我";
 "Running %@" = "运行 %@";
 "Let commands delete, go online and control apps until this is done?" = "这件事做完之前，允许命令删除、联网和控制其他 App？";
 "Permissions" = "权限";
