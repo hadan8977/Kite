@@ -68,7 +68,7 @@ struct Shot {
     static let moved = "The user did something themselves, so this step and the rest were not done. Go on from the new screen"
     // The app in front in the last picture. Someone else may have come to the front since, and keys go wherever that is.
     static var seen: pid_t?
-    static func reset() { last = nil; strayed = false; target = nil; seen = nil; touched = nil; doubted = nil; cutting = false }
+    static func reset() { last = nil; strayed = false; target = nil; seen = nil; touched = nil; doubted = nil; dragged = nil; cutting = false }
     private static func app() -> NSRunningApplication? {
         if !strayed || target?.isTerminated != false { target = NSWorkspace.shared.frontmostApplication; strayed = false }
         return target
@@ -484,10 +484,12 @@ struct Shot {
     }
     // What only the real pointer or the front app can do waits until the user's hands rest. Then everything goes back where it was.
     private(set) static var borrowing = false
-    private static let occupied = "The user is busy in another app, write it again"
+    private static let occupied = "The user was busy, write it again"
     private static func borrow(giveBack: Bool = true, within limit: Duration = .seconds(3600), _ body: () async throws -> String?) async throws -> String? {
-        let late = ContinuousClock.now + limit
-        while ContinuousClock.now < late && stirred.map({ $0.duration(to: .now) < .milliseconds(700) }) == true || NSEvent.pressedMouseButtons != 0 { try await Task.sleep(for: .milliseconds(100)) }
+        let since = ContinuousClock.now
+        while stirred.map({ $0.duration(to: .now) < .milliseconds(700) }) == true || NSEvent.pressedMouseButtons != 0 { try await Task.sleep(for: .milliseconds(100)) }
+        // By then the picture it was meant for is an old one.
+        if since.duration(to: .now) > limit { return occupied }
         let pointer = CGEvent(source: nil)?.location, front = NSWorkspace.shared.frontmostApplication, away = strayed && giveBack
         if away && !gate.shut() { return occupied }
         borrowing = true; passThrough(true)

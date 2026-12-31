@@ -79,18 +79,21 @@ enum Gateway {
         let body: JSON = ["model": route.model, plain ? "input" : "state": facts,
                           "questions": openAI ? asked.map(\.row) as Any : Dictionary(uniqueKeysWithValues: asked.map { ($0.id, $0.row) })]
         var request = try route.request(plain ? "decisions" : "systemone")
-        request.timeoutInterval = 2
+        // Late or incomplete it is no answer, and there is still time to ask the main model.
+        request.timeoutInterval = 0.8
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: request)
         try check(response, name: route.lead)
         let answer = try JSONSerialization.jsonObject(with: data) as? JSON ?? [:]
         await Usage.book.add(Count(answer), model: route.model, session: bill, sent: request.httpBody?.count ?? 0)
         let named = (answer["answers"] as? [JSON] ?? []).compactMap { row in (row["name"] as? String).map { ($0, row) } }
-        return (answer["answers"] as? [String: JSON] ?? Dictionary(named) { first, _ in first }).mapValues { row in
+        let odds: [String: [String: Double]] = (answer["answers"] as? [String: JSON] ?? Dictionary(named) { first, _ in first }).mapValues { row in
             if let yes = (row["noul"] ?? row["probability"]) as? Double { return ["true": yes] }
             let listed = (row["probabilities"] as? [JSON] ?? []).compactMap { odds in (odds["value"] as? String).map { ($0, odds["probability"] as? Double ?? 0) } }
             return row["probabilities"] as? [String: Double] ?? Dictionary(listed) { first, _ in first }
         }
+        guard questions.allSatisfy({ odds[$0.id]?.isEmpty == false }) else { throw Issue.service("No answer from \(route.lead)") }
+        return odds
     }
 
     static func refusal(_ name: String, _ code: Int) -> Issue {

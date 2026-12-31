@@ -92,7 +92,8 @@ struct ServiceRows: View {
             TextField("Workspace", text: Binding(get: { p.routes[i].address }, set: { p.move(i, to: $0) }), prompt: Text("Optional"))
         }
         if route.provider != .mac {
-            KeyRow(p: p, lane: lane)
+            // A key belongs to an address.
+            KeyRow(p: p, lane: lane).disabled(route.endpoint.isEmpty)
             if route.wire != .tts {
                 HStack {
                     TextField("Model", text: $p.routes[i].model, prompt: Text("Required"))

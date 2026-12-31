@@ -175,7 +175,8 @@ public enum Command {
         for polite in ["一下","吧","please"] where word.hasSuffix(polite) { word.removeLast(polite.count) }
         if let line = lines[word] { return line }
         guard let last = last?.replacing(#/^(> scroll \w+) .*/#, with: { $0.output.1 + " 0.5" }), let back = ways[last] else { return nil }
-        if ["再来一点","再来一次","再来","再滚一点","继续滚","more","abitmore","again","keepscrolling"].contains(word) { return last }
+        if last.hasPrefix("> scroll"), ["再滚一点","继续滚","keepscrolling"].contains(word) { return last }
+        if ["再来一点","再来一次","再来","more","abitmore","again"].contains(word) { return last }
         return ["退回一点","往回一点","回去一点","backabit","gobackabit"].contains(word) ? back : nil
     }
 }

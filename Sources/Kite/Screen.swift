@@ -137,6 +137,19 @@ import KiteCore
         guard !now.isEmpty, now.count == scrap.cells.count, scrap.since.duration(to: .now) > .seconds(2) else { return false }
         return zip(now, scrap.cells).count { abs(Int($0) - Int($1)) > 12 } * 8 > now.count
     }
+    // A moment of the screen, kept cheaply. It becomes a picture only if it is needed.
+    struct Glimpse: @unchecked Sendable {
+        let pixels: CVPixelBuffer, cells: [UInt8]
+        func jpeg() async -> Data? {
+            await Task.detached(priority: .userInitiated) {
+                let source = CIImage(cvPixelBuffer: pixels)
+                guard let image = Screen.renderer.createCGImage(source, from: source.extent) else { return nil }
+                return await Screen.jpeg(image, under: .max)
+            }.value
+        }
+    }
+    func glimpse() -> Glimpse? { latest.map { Glimpse(pixels: $0, cells: grid) } }
+    func differs(_ glimpse: Glimpse) -> Bool { grid.count == glimpse.cells.count && zip(grid, glimpse.cells).count { abs(Int($0) - Int($1)) > 12 } * 50 > grid.count }
 
     func settle(_ least: Duration, most: Duration) async throws {
         let start = ContinuousClock.now, end = start + most

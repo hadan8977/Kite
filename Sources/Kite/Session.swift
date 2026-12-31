@@ -257,7 +257,7 @@ What goes into a file, a form or a message is in the language of that document a
         work?.cancel(); work = nil; added = []; owed = false
         if talk == nil { ear?.cancel(); ear = nil }
         prior = nil; resolve(false); hush(); clear(); clearMarker(); screen.pinned = nil
-        hands = false; steps = []; takeBack(); lately = nil
+        hands = false; steps = []; takeBack()
         doing = ""; transcript = ""; phase = .idle
         Desktop.reset()
     }
@@ -580,12 +580,14 @@ What goes into a file, a form or a message is in the language of that document a
         }
         // A sentence can begin while the one before it is still being settled.
         let last = held ? ear : nil
-        if !held { ear?.cancel(); heard = []; missed = nil; hush(); prior = phase }
+        if !held { ear?.cancel(); heard = []; missed = nil; hush(); prior = phase; outset = vision ? screen.glimpse() : nil }
         spoken += 1; onset = .now; measure("voice-gated")
         phase = .hearing; sound.pause(); layout()
         ear = Task { [spoken] in await withTaskCancellationHandler { await hear(samples, mac, spoken, after: last) } onCancel: { last?.cancel() } }
     }
     private var heard = [String](), missed: Error?, spoken = 0, aloud = false
+    // The screen when they began to speak, which is what "this" is about.
+    private var outset: Screen.Glimpse?
     // The local command before, as long as nothing else has been done since.
     private var lately: String?
     private func hear(_ samples: Gateway.Samples, _ mac: MacDictation?, _ id: Int, after last: Task<Void, Never>?) async {
@@ -754,27 +756,32 @@ that's enough, leave it → stop
     }
     private func whose(_ words: String) async -> String {
         let said = (approval == nil ? caption : pending).replacing("\n", with: " ").suffix(200), halting = work != nil && !unsure
-        let task = goals.joined(separator: " ").replacing("\n", with: " ").suffix(400), cue = halting && Command.stop(words)
-        let line = cue ? "Task: \(task)\nWord: \(words)" : (halting ? "(At work on: \(task)) " : "") + (said.isEmpty ? "" : "(Kite: \(said)) ") + words
-        let answer = Task { [brain = settings.brain, judge = settings.judge, bill] in
-            if let judge, cue {
-                let waits = Gateway.Question(id: "cue", ask: Self.cue, options: ["true": Self.cued[0].value, "false": Self.cued[1].value])
-                if let odds = try? await Gateway.judge(judge, ["task": String(task), "word": words], [waits], session: bill) { return odds["cue"]?["true"] ?? 0 > 0.7 ? "kite" : "stop" }
-            } else if let judge {
-                let whom = Gateway.Question(id: "whom", ask: Self.about + "\n\nExamples:\n" + Self.cases, options: Self.sides)
-                let stop = Gateway.Question(id: "stop", ask: "Kite is at work right now. Does the last sentence stop it?\n\nExamples (kite means no):\n" + Self.halts, options: ["true": Self.ends, "false": Self.goes])
-                if let odds = try? await Gateway.judge(judge, ["last_sentence": line], halting ? [whom, stop] : [whom], session: bill) {
-                    return odds["stop"]?["true"] ?? 0 > 0.7 ? "stop" : odds["whom"]?.max { $0.value < $1.value }?.key ?? ""
-                }
+        let task = goals.joined(separator: " ").replacing("\n", with: " ").suffix(400)
+        var word = "stop"
+        if !halting || !Command.stop(words) {
+            let whom = Gateway.Question(id: "whom", ask: Self.about + "\n\nExamples:\n" + Self.cases, options: Self.sides)
+            let stop = Gateway.Question(id: "stop", ask: "Kite is at work right now. Does the last sentence stop it?\n\nExamples (kite means no):\n" + Self.halts, options: ["true": Self.ends, "false": Self.goes])
+            let line = (halting ? "(At work on: \(task)) " : "") + (said.isEmpty ? "" : "(Kite: \(said)) ") + words
+            let more = halting ? "\n\nKite is at work right now. One more answer is possible:\nstop: \(Self.ends). \(Self.goes)\n\n" + Self.halts : ""
+            word = await answer(Self.about, Self.sides, "\n\n" + Self.cases + more, to: line, judge: halting ? [whom, stop] : [whom], ["last_sentence": line]) {
+                $0["stop"]?["true"] ?? 0 > 0.7 ? "stop" : $0["whom"]?.max { $0.value < $1.value }?.key ?? ""
             }
-            func ask(_ question: String, _ answers: KeyValuePairs<String, String>) -> String { question + " Answer with one word.\n" + answers.map { $0 + ": " + $1 }.joined(separator: "\n") }
-            let rules = cue ? ask(Self.cue, Self.cued) : ask(Self.about, Self.sides) + "\n\n" + Self.cases
-                + (halting ? "\n\nKite is at work right now. One more answer is possible:\nstop: \(Self.ends). \(Self.goes)\n\n" + Self.halts : "")
+        }
+        guard halting, word == "stop" else { return word }
+        // A stop, but the work may be waiting to hear just that.
+        let cue = Gateway.Question(id: "cue", ask: Self.cue, options: ["true": Self.cued[0].value, "false": Self.cued[1].value])
+        return await answer(Self.cue, Self.cued, to: "Task: \(task)\nWord: \(words)", judge: [cue], ["task": String(task), "word": words]) { $0["cue"]?["true"] ?? 0 > 0.7 ? "yes" : "no" } == "yes" ? "kite" : "stop"
+    }
+    // One word, from the decision model if there is one, else from the main one. If it takes too long, none.
+    private func answer(_ question: String, _ options: KeyValuePairs<String, String>, _ more: String = "", to line: String,
+                        judge questions: [Gateway.Question], _ state: [String: String], read: @escaping @Sendable ([String: [String: Double]]) -> String) async -> String {
+        let answer = Task { [brain = settings.brain, judge = settings.judge, bill] in
+            if let judge, let odds = try? await Gateway.judge(judge, state, questions, session: bill) { return read(odds) }
+            let rules = question + " Answer with one word.\n" + options.map { $0 + ": " + $1 }.joined(separator: "\n") + more
             var memory = Memory(), word = ""
             memory.add(.user, line)
             do { for try await part in Gateway.think(brain, rules: rules, memory: memory, deep: false, session: bill) { word += part } } catch {}
-            word = word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return cue ? word.hasPrefix("yes") ? "kite" : "stop" : word
+            return word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
         let late = Task { try await Task.sleep(for: .seconds(1.5)); answer.cancel() }
         defer { late.cancel() }
@@ -1090,11 +1097,14 @@ Only act knows how the work stands: never say that something is done, found or b
         // Pixels show the page; the text itself is what can be counted, summed and edited exactly.
         let text = shot?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let words = text.count > 1 ? "\nThe text the cursor is in\(text.count > 4000 ? " (first 4000 characters)" : ""):\n" + text.prefix(4000) + "\n" : ""
-        let screenshot = shot.map { [$0.jpeg] } ?? []
+        var screenshot = shot.map { [$0.jpeg] } ?? [], then = ""
+        if aloud, note?.hasPrefix("User: ") == true, shot != nil, let outset, screen.differs(outset), let past = await outset.jpeg() {
+            screenshot.insert(past, at: 0); then = "The first picture is the screen as it was when they began to say this: “this” and “here” are about that one. The second is the screen now, and only there can you act.\n"
+        }
         // The work hears a sentence before it is over.
         let now = held && phase == .hearing && !unsure && !transcript.isEmpty ? "\nSomeone is speaking at this moment and has not finished, perhaps not to you: “\(transcript)”. Leave alone what this may be about and go on with the rest. What it seems to ask for waits until it is said to the end.\n" : ""
         if let pictures, !pictures.isEmpty { memory.add(.user, "Pictures:", images: pictures) }
-        if let note { memory.add(.user, note, scene: (shot?.marks ?? "") + (note.hasPrefix("User: ") ? (aloud ? " (spoken)\n" : "") + memory.sights : "") + open + now + words + (shot?.scene ?? ""), images: pictures == nil ? [] : screenshot) }
+        if let note { memory.add(.user, note, scene: (shot?.marks ?? "") + (note.hasPrefix("User: ") ? (aloud ? " (spoken)\n" + then : "") + memory.sights : "") + open + now + words + (shot?.scene ?? ""), images: pictures == nil ? [] : screenshot) }
         measure("captured")
         return (shot, memory, Gateway.think(settings.brain, rules: instructions, memory: memory, deep: deep, session: bill))
     }

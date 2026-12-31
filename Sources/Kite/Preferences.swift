@@ -166,8 +166,8 @@ enum Appearance: String {
         let old = routes[i]
         guard old.provider != provider else { return }
         var next = Route(old.channel, provider)
-        // A service of one's own starts from what is on show.
-        if provider == .custom && old.wire != .mac { next = old; next.address = old.endpoint; next.key = ""; next.provider = .custom }
+        // A service of one's own starts from what is on show, all but its address: a new key would be tried there at once.
+        if provider == .custom && old.wire != .mac { next = old; next.address = ""; next.key = ""; next.provider = .custom }
         parked[old.slot] = old; parked[old.slot]?.key = ""
         next = parked[next.slot] ?? next
         if provider == .ali, let workspace = routes.first(where: { $0.provider == .ali }) { next.address = workspace.address }

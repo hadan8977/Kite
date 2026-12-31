@@ -296,6 +296,8 @@ struct Bar: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: top ? .top : .bottom)
         .onChange(of: s.status) { _, _ in app?.status() }
         .onChange(of: size) { _, _ in s.layout() }
+        // Words that are heard change nothing else.
+        .onChange(of: s.said == nil) { _, _ in s.layout() }
         .onChange(of: s.compact) { _, small in if small { focused = false } }
     }
     private var banner: some View {
@@ -322,7 +324,7 @@ private struct IconButton: View {
 @MainActor final class Sheet: ObservableObject {
     // Where the glass stands, and the side it comes from, which is that of its subject.
     struct Seat {
-        let corner: CGPoint, floor: CGFloat, from: CGSize
+        let corner: CGPoint, area: CGRect, from: CGSize
         var rising: Bool { from.height > 0 }
         var trailing: Bool { from.width > 0 }
     }

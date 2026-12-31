@@ -144,7 +144,6 @@ final class Host<V: View>: NSHostingView<V> {
     }
     func resize() {
         status()
-        watch()
         defer { speak() }
         guard dragging !== window else { return }
         let size = session.size
@@ -183,6 +182,7 @@ final class Host<V: View>: NSHostingView<V> {
 
     // The words stand beside what they are about, or under the bar. What is said about something else gets a glass of its own there, so nothing slides across the screen.
     private func speak() {
+        defer { watch() }
         guard let said = session.said, !session.hidden, pane == nil else { dismiss(); return }
         var about: CGPoint?
         if case .kite = said { about = session.about }
@@ -196,7 +196,7 @@ final class Host<V: View>: NSHostingView<V> {
         let size = sheet.size
         if let seat = sheet.seat {
             // Longer words grow away from their subject, and never off the screen.
-            sheet.glass = CGRect(x: seat.trailing ? seat.corner.x - size.width : seat.corner.x, y: seat.rising ? seat.corner.y : max(seat.floor, seat.corner.y - size.height), width: size.width, height: size.height)
+            sheet.glass = CGRect(x: seat.trailing ? seat.corner.x - size.width : seat.corner.x, y: seat.rising ? min(seat.corner.y, seat.area.maxY - size.height) : max(seat.area.minY, seat.corner.y - size.height), width: size.width, height: size.height)
         } else {
             let y = session.flipped ? anchor.y - Self.head + Bar.gap + session.size.height + 8 : anchor.y - Bar.gap - session.size.height - 8 - size.height
             sheet.glass = CGRect(x: min(max(area.minX + Bar.gap, anchor.x - size.width / 2), area.maxX - Bar.gap - size.width).rounded(), y: min(max(area.minY + Bar.gap, y), area.maxY - Bar.gap - size.height).rounded(), width: size.width, height: size.height)
@@ -217,7 +217,7 @@ final class Host<V: View>: NSHostingView<V> {
         func seat(_ x: CGFloat, _ y: CGFloat, from dx: CGFloat, _ dy: CGFloat) -> (seat: Sheet.Seat, cost: Int)? {
             let box = CGRect(x: x.rounded(), y: y.rounded(), width: w, height: h)
             guard area.contains(box), !box.intersects(window.frame.insetBy(dx: Bar.inset, dy: Bar.inset)), !box.intersects(marked) else { return nil }
-            return (Sheet.Seat(corner: CGPoint(x: dx > 0 ? box.maxX : box.minX, y: dy > 0 ? box.minY : box.maxY), floor: area.minY, from: CGSize(width: dx, height: dy)),
+            return (Sheet.Seat(corner: CGPoint(x: dx > 0 ? box.maxX : box.minX, y: dy > 0 ? box.minY : box.maxY), area: area, from: CGSize(width: dx, height: dy)),
                     session.screen.clutter(CGRect(x: box.minX, y: top - box.maxY, width: w, height: h)))
         }
         if let here = seat(p.x - w / 2, p.y - h / 2, from: 0, 0), here.cost == 0 { return here.seat }
