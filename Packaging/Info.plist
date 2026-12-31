@@ -13,8 +13,8 @@
     </array>
     <key>CFBundleExecutable</key><string>Kite</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>17</string>
-    <key>CFBundleShortVersionString</key><string>0.6.4</string>
+    <key>CFBundleVersion</key><string>18</string>
+    <key>CFBundleShortVersionString</key><string>0.6.5</string>
     <key>SUFeedURL</key><string>https://github.com/hadan8977/Kite-releases/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key><string>ojW7wMQARblnRiu51sDnZt1tj5e4kvlAaB4fS5ldH3w=</string>
     <key>SUEnableAutomaticChecks</key><true/>
