@@ -11,6 +11,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Framewor
 install -m 755 "$bin/Kite" "$app/Contents/MacOS/Kite"
 cp Packaging/Info.plist "$app/Contents/"
 cp -R Packaging/zh-Hans.lproj "$app/Contents/Resources/"
+cp LICENSE Packaging/Sparkle-LICENSE.txt "$app/Contents/Resources/"
 mkdir -p "$PWD/.build/Kite.iconset"
 xcrun swiftc -sdk "$SDKROOT" -parse-as-library Sources/Kite/KiteMark.swift Packaging/Icon.swift -o .build/export-icon
 .build/export-icon "$PWD/.build/Kite.iconset"
